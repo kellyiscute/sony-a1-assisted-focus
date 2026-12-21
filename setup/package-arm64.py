@@ -23,9 +23,13 @@ private = {name: sdk / name for name in (
 program = base / "build/arm/af_assist"
 public = {"opt/af/af_assist": program, "etc/os-release": root / "usr/lib/os-release",
           "usr/share/doc/ncnn/LICENSE": base / "third_party/ncnn-20261020/LICENSE.txt"}
-for ext in ("bin", "param"):
-    path = "models/yolo11n_416.ncnn." + ext
-    public["opt/af/" + path] = base / path
+public["usr/share/doc/models/NOTICE"] = base / "models/NOTICE.md"
+for line in (base / "setup/models.sha256").read_text().splitlines():
+    digest, name = line.split()
+    model = base / "models" / name
+    if not model.is_file() or hashlib.sha256(model.read_bytes()).hexdigest() != digest:
+        raise ValueError(f"{name}: missing or incorrect model; run bash setup/convert-models.sh")
+    public["opt/af/models/" + name] = model
 pending = [program, *private.values()]
 seen = {p.name for p in pending}
 while pending:

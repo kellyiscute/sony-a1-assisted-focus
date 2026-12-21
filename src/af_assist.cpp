@@ -85,18 +85,21 @@ static bool selfTest(NcnnDetector& det) {
 
 int main(int argc, char** argv) {
     DetectorOptions dopt;
-    for (int i = 1; i < argc; ++i) {
+    const bool mobile = argc >= 2 && std::string(argv[1]) == "--mobile";
+    const bool check = argc >= 2 && std::string(argv[1]) == "--self-test";
+    if (mobile || check) {
+        if (argc > 3 || (argc == 3 && !dopt.select(argv[2]))) return 1;
+    } else for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "-t" && i + 1 < argc) dopt.threads = std::atoi(argv[++i]);
-        else if (a == "-m" && i + 1 < argc) {
-            std::string p = argv[++i]; dopt.param = p + ".param"; dopt.bin = p + ".bin";
-        }
+        else if (a == "-m" && i + 1 < argc) dopt.prefix = argv[++i];
+        else return 1;
     }
     NcnnDetector det(dopt);
     if (!det.ok()) return 1;
 #ifdef HAVE_SONY_CAMERA
-    if (argc == 2 && std::string(argv[1]) == "--self-test") return selfTest(det) ? 0 : 20;
-    if (argc == 2 && std::string(argv[1]) == "--mobile") {
+    if (check) return selfTest(det) ? 0 : 20;
+    if (mobile) {
         char usb = probeUsb();
         if (send(3, &usb, 1, MSG_DONTWAIT | MSG_NOSIGNAL) != 1) return 1;
         SonyCameraOptions options;

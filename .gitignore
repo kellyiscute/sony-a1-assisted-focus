@@ -9,3 +9,5 @@ third_party/ncnn-install/
 local.properties
 *.jks
 *.keystore
+models/oiv7_416.ncnn.*
+models/mdv6_416.ncnn.*

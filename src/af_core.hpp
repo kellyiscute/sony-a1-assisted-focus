@@ -6,6 +6,8 @@
 // ICamera / IDetector 是两个接口；TargetTracker 和 run() 只依赖这两个接口。
 #pragma once
 
+#include "wildlife.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -22,6 +24,7 @@ struct Box {            // 归一化坐标，0..1，相对实时画面
     float x0, y0, x1, y1;
     float score;
     int   cls;
+    Model model = Model::Yolo11;
     float cx() const { return (x0 + x1) * 0.5f; }
     float cy() const { return (y0 + y1) * 0.5f; }
     float area() const { return std::max(0.f, x1 - x0) * std::max(0.f, y1 - y0); }
@@ -54,24 +57,6 @@ struct Config {
     float headBias      = 0.30f;  // 瞄准点在框内的高度：0=顶，0.5=中心。偏上更容易落在头部
 };
 
-// COCO 里的动物类别：bird cat dog horse sheep cow elephant bear zebra giraffe
-// 注意：COCO 没有狮子、豹、羚羊、水牛、犀牛等，会被认成 cat/dog/cow/elephant 之类，
-// 所以这里把所有动物类一视同仁。
-inline bool isAnimal(int cls) { return cls >= 14 && cls <= 23; }
-
-inline const char* cocoName(int cls) {
-    static const char* n[80] = {
-        "person","bicycle","car","motorcycle","airplane","bus","train","truck","boat","traffic light",
-        "fire hydrant","stop sign","parking meter","bench","bird","cat","dog","horse","sheep","cow",
-        "elephant","bear","zebra","giraffe","backpack","umbrella","handbag","tie","suitcase","frisbee",
-        "skis","snowboard","sports ball","kite","baseball bat","baseball glove","skateboard","surfboard","tennis racket","bottle",
-        "wine glass","cup","fork","knife","spoon","bowl","banana","apple","sandwich","orange",
-        "broccoli","carrot","hot dog","pizza","donut","cake","chair","couch","potted plant","bed",
-        "dining table","toilet","tv","laptop","mouse","remote","keyboard","cell phone","microwave","oven",
-        "toaster","sink","refrigerator","book","clock","vase","scissors","teddy bear","hair drier","toothbrush"};
-    return (cls >= 0 && cls < 80) ? n[cls] : "?";
-}
-
 inline float iou(const Box& a, const Box& b) {
     float ix = std::max(0.f, std::min(a.x1, b.x1) - std::max(a.x0, b.x0));
     float iy = std::max(0.f, std::min(a.y1, b.y1) - std::max(a.y0, b.y0));
@@ -88,7 +73,7 @@ public:
     std::optional<std::pair<float, float>> update(const std::vector<Box>& dets) {
         std::vector<Box> cands;
         for (const auto& d : dets)
-            if (isAnimal(d.cls) && d.score >= cfg.minScore && d.area() >= cfg.minArea)
+            if (animalName(d.model, d.cls) && d.score >= cfg.minScore && d.area() >= cfg.minArea)
                 cands.push_back(d);
 
         const Box* pick = nullptr;

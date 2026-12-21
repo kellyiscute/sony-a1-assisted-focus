@@ -37,17 +37,18 @@ static void drawRect(std::vector<uint8_t>& img, int W, int H, const Box& b, uint
 
 int main(int argc, char** argv) {
     DetectorOptions o;
-    std::string prefix = "models/yolo11n_416.ncnn", outDir;
+    std::string outDir;
     std::vector<std::string> files;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
-        if (a == "-m" && i + 1 < argc) prefix = argv[++i];
+        if (a == "--model") {
+            if (i + 1 == argc || !o.select(argv[++i])) return 1;
+        }
+        else if (a == "-m" && i + 1 < argc) o.prefix = argv[++i];
         else if (a == "-t" && i + 1 < argc) o.threads = std::atoi(argv[++i]);
         else if (a == "-o" && i + 1 < argc) outDir = argv[++i];
         else files.push_back(a);
     }
-    o.param = prefix + ".param";
-    o.bin = prefix + ".bin";
     NcnnDetector det(o);
     if (!det.ok()) return 1;
 
@@ -59,11 +60,12 @@ int main(int argc, char** argv) {
         det.detect(f);                      // 第一次调用含预热，不计时
         auto boxes = det.detect(f);
         const auto& t = det.lastTiming();
+        if (t.inferMs <= 0) { std::fprintf(stderr, "推理失败 %s\n", path.c_str()); return 1; }
         if (n > 0 || files.size() == 1) { sumD += t.decodeMs; sumI += t.inferMs; sumP += t.postMs; }
         ++n;
         std::printf("%s  %.1f %.1f %.1f  %zu", path.c_str(), t.decodeMs, t.inferMs, t.postMs, boxes.size());
         for (const auto& b : boxes)
-            std::printf("  [%s %.2f %.3f %.3f %.3f %.3f]", cocoName(b.cls), b.score, b.x0, b.y0, b.x1, b.y1);
+            std::printf("  [%s %.2f %.3f %.3f %.3f %.3f]", animalName(b.model, b.cls), b.score, b.x0, b.y0, b.x1, b.y1);
         std::printf("\n");
 
         if (!outDir.empty()) {

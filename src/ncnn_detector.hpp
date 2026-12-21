@@ -1,4 +1,3 @@
-// ncnn_detector.hpp — IDetector 的 ncnn 实现（YOLO11n / YOLOv8n，COCO 80 类）
 #pragma once
 
 #include "af_core.hpp"
@@ -7,13 +6,13 @@
 #include <string>
 
 struct DetectorOptions {
-    std::string param = "models/yolo11n_416.ncnn.param";
-    std::string bin   = "models/yolo11n_416.ncnn.bin";
+    Model model = Model::Yolo11;
+    std::string prefix;
+    bool select(const std::string& id);
     int   inputSize   = 416;    // 必须与导出模型一致（导出的 yolo11n 里有写死形状的 Reshape）
     int   threads     = 4;      // 骁龙 8 Elite Gen 5：先试 4，再试 2/6 比较耗时和发热
     float preScore    = 0.25f;  // 输出前的置信度下限；TargetTracker 再用 Config::minScore 过滤
     float nmsIou      = 0.50f;  // 不分类别的 NMS：同一只狮子被同时认成 cat 和 dog 时只留一个框
-    bool  animalsOnly = true;   // 只输出动物类，省掉后面的处理
 };
 
 struct DetectTiming { double decodeMs = 0, inferMs = 0, postMs = 0; };
