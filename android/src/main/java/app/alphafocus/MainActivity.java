@@ -12,6 +12,7 @@ import android.widget.*;
 import java.io.IOException;
 import moe.shizuku.server.IShizukuService;
 import rikka.shizuku.Shizuku;
+import rikka.sui.Sui;
 
 public final class MainActivity extends Activity {
     private static final int SDK = 10, PERMISSION = 11;
@@ -22,7 +23,7 @@ public final class MainActivity extends Activity {
     private Session session;
     private IRoot service;
     private Shizuku.UserServiceArgs args;
-    private boolean bound, busy, installed, foreground;
+    private boolean bound, busy, installed, foreground, permissionRequested;
     private final Shizuku.OnBinderReceivedListener received = () -> {
         if (foreground && !bound && !busy) connect(false);
     };
@@ -30,7 +31,7 @@ public final class MainActivity extends Activity {
     private final Shizuku.OnRequestPermissionResultListener permission = (request, result) -> {
         if (request != PERMISSION) return;
         if (result == PackageManager.PERMISSION_GRANTED) connect(false);
-        else lost("未授权，请在 Shizuku 中允许本应用");
+        else lost("未授权，请在 " + provider() + " 中允许本应用");
     };
     private final ServiceConnection connection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder remote) {
@@ -46,6 +47,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        permissionRequested = saved != null && saved.getBoolean("permissionRequested");
         layout();
         args = new Shizuku.UserServiceArgs(new ComponentName(this, RootService.class))
                 .daemon(false).processNameSuffix("camera").debuggable(false)
@@ -55,6 +57,13 @@ public final class MainActivity extends Activity {
         Shizuku.addRequestPermissionResultListener(permission);
         idle();
     }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        state.putBoolean("permissionRequested", permissionRequested);
+        super.onSaveInstanceState(state);
+    }
+
+    private static String provider() { return Sui.isSui() ? "Sui" : "Shizuku"; }
 
     @Override protected void onResume() {
         super.onResume();
@@ -103,12 +112,15 @@ public final class MainActivity extends Activity {
                     getPackageManager().getApplicationInfo("moe.shizuku.privileged.api", 0);
                     lost("Shizuku 未运行，请通过 root 启动");
                 } catch (PackageManager.NameNotFoundException e) {
-                    lost("请先安装 Shizuku 13 或更高版本");
+                    lost("未连接 Shizuku 服务，请检查 Sui 或 Shizuku 13+");
                 }
-            } else if (Shizuku.getVersion() < 13) lost("请更新 Shizuku 至 13 或更高版本");
+            } else if (Shizuku.getVersion() < 13) lost("请将 " + provider() + " 更新至支持 Shizuku API 13 的版本");
             else if (!IShizukuService.Stub.asInterface(Shizuku.getBinder()).checkSelfPermission()) {
-                lost("需要 Shizuku 授权");
-                if (prompt) Shizuku.requestPermission(PERMISSION);
+                lost("需要 " + provider() + " 授权");
+                if (prompt || !permissionRequested) {
+                    permissionRequested = true;
+                    Shizuku.requestPermission(PERMISSION);
+                }
             } else if (Shizuku.getUid() != 0) {
                 lost((Shizuku.getUid() == 2000 ? "ADB 模式 (UID 2000)" : "非 root 模式") +
                         " · 请在 Shizuku 中改用 root 启动");
@@ -211,11 +223,11 @@ public final class MainActivity extends Activity {
         finder.setVisibility(View.GONE);
         stop.setVisibility(View.GONE);
         primary.setEnabled(!busy);
-        primary.setText(busy ? "处理中…" : service == null ? "连接 Shizuku" :
+        primary.setText(busy ? "处理中…" : service == null ? "连接 " + provider() :
                 installed ? "连接相机 · 仅取景" : "选择 linux_arm_v8 文件夹");
         guide.setText(installed ?
                 "03    连接 α1\n\nUSB 数据线直连 · PC 遥控模式\nAF-C · 跟踪：定点 · 动物眼部识别\n\n默认仅取景。切到后台或锁屏即断开。" :
-                "01    Shizuku 通过 root 启动\n\n02    离线安装 Ubuntu 24.04\n\n运行包已内置。请选择本人获授权的 Sony SDK 目录 linux_arm_v8，包含 CrAdapter。文件仅保存在本机。");
+                "01    Sui 或 root 模式 Shizuku 授权\n\n02    离线安装 Ubuntu 24.04\n\n运行包已内置。请选择本人获授权的 Sony SDK 目录 linux_arm_v8，包含 CrAdapter。文件仅保存在本机。");
     }
 
     void status(String text) { status.setText(text); }
