@@ -2,7 +2,7 @@
 
 在 root 过的安卓手机上，读取索尼 A1 的实时画面，用 YOLO11n 识别动物，把相机的对焦点移到目标动物身上；合焦和眼部识别仍由相机完成。
 
-详细说明、当前进度、手机端上手步骤和任务清单见 [HANDOFF.md](HANDOFF.md)。
+手机首选 [Android 离线安装与验收](android/README.md)。仅支持 root 模式 Shizuku，尚待小米 17 + ILCE-1 实机验收。旧命令行路线和研究记录见 [HANDOFF.md](HANDOFF.md)。
 
 ```
 src/af_core.hpp          目标选择/跟踪/主循环（与 SDK 无关）

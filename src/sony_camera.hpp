@@ -1,8 +1,3 @@
-// sony_camera.hpp — ICamera 的索尼 Camera Remote SDK 实现（草稿）
-//
-// 【草稿】SDK 头文件、主库 libCr_Core.so 和 RemoteCli 示例还没拿到，SDK 调用都是按记忆写的。
-// 所有不确定处在 sony_camera.cpp 里标了 TODO(核实)；手机端拿到完整 SDK 后逐条对照修改。
-// 本头文件不引用 SDK 头文件，这样不装 SDK 也能编译其余部分。
 #pragma once
 
 #include "af_core.hpp"
@@ -18,6 +13,7 @@ struct SonyCameraOptions {
     bool  useRemoteTouch = false; // true：用遥控触摸（相机自行在该点开始跟踪）；false：移动 AF 区域位置
     int   reconnectMs  = 2000;   // 断连后每隔多久尝试重连
     bool  verbose      = true;
+    bool  singleSession = false;
 };
 
 class SonyCamera : public ICamera {
@@ -28,6 +24,7 @@ public:
     bool connect();                       // 初始化 SDK，找到第一台索尼相机并连接（USB）
     void disconnect();
     bool connected() const;
+    bool available() const override { return connected(); }
     std::string model() const;
 
     bool getLiveView(Frame& out) override;          // 失败或没有新帧时返回 false；断连时内部自动重连
