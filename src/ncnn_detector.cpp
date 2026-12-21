@@ -1,7 +1,13 @@
 // ncnn_detector.cpp — JPEG 解码 -> letterbox -> ncnn 推理 -> 解码 YOLO 输出 -> NMS
 #include "ncnn_detector.hpp"
 
+#include <datareader.h>
 #include <net.h>          // ncnn
+#if NCNN_VULKAN
+#include <gpu.h>
+#include <layer.h>
+#include <pipelinecache.h>
+#endif
 #include <turbojpeg.h>
 
 #include <chrono>
@@ -12,9 +18,39 @@ using clk = std::chrono::steady_clock;
 double ms(clk::time_point a, clk::time_point b) {
     return std::chrono::duration<double, std::milli>(b - a).count();
 }
+
+struct Progress : ncnn::DataReader {
+    FILE* fp;
+    size_t total, done = 0;
+    const DetectorOptions& opt;
+    Progress(FILE* f, size_t size, const DetectorOptions& o) : fp(f), total(size), opt(o) {}
+    size_t read(void* buf, size_t size) const override {
+        if (opt.cancel && *opt.cancel) return 0;
+        size_t n = std::fread(buf, 1, size, fp);
+        const_cast<Progress*>(this)->done += n;
+        if (opt.progress) opt.progress(3, done, total);
+        return n;
+    }
+};
+
+bool loadWeights(ncnn::Net& net, const DetectorOptions& opt, const std::string& path) {
+    FILE* fp = std::fopen(path.c_str(), "rb");
+    if (!fp) return false;
+    std::fseek(fp, 0, SEEK_END);
+    long size = std::ftell(fp);
+    std::fseek(fp, 0, SEEK_SET);
+    Progress reader(fp, size > 0 ? size_t(size) : 0, opt);
+    int ret = net.load_model(reader);
+    std::fclose(fp);
+    return ret == 0 && size > 0 && reader.done == size_t(size);
+}
 }  // namespace
 
 struct NcnnDetector::Impl {
+#if NCNN_VULKAN
+    std::unique_ptr<ncnn::PipelineCache> cache;
+    bool cacheLoaded = false;
+#endif
     ncnn::Net net;
     tjhandle tj = nullptr;
     std::vector<uint8_t> rgb;
@@ -33,7 +69,28 @@ bool DetectorOptions::select(const std::string& id) {
 
 NcnnDetector::NcnnDetector(const DetectorOptions& o) : impl(new Impl), opt(o) {
     impl->net.opt.num_threads = opt.threads;
-    impl->net.opt.use_vulkan_compute = false;   // chroot 里不折腾 GPU
+    auto report = [&](int stage) { if (opt.progress) opt.progress(stage, 0, 0); };
+    if (opt.vulkan) {
+#if NCNN_VULKAN
+        report(1);
+        if (ncnn::create_gpu_instance() != 0 || ncnn::get_gpu_count() < 1 ||
+            ncnn::get_default_gpu_index() < 0 || ncnn::get_gpu_info().type() > 1) return;
+        impl->net.set_vulkan_device(ncnn::get_default_gpu_index());
+        if (!opt.pipelineCache.empty()) {
+            impl->cache = std::make_unique<ncnn::PipelineCache>(impl->net.vulkan_device());
+            FILE* fp = std::fopen(opt.pipelineCache.c_str(), "rb");
+            if (fp) {
+                impl->cacheLoaded = impl->cache->load_cache(fp) == 0;
+                std::fclose(fp);
+                if (!impl->cacheLoaded) impl->cache = std::make_unique<ncnn::PipelineCache>(impl->net.vulkan_device());
+            }
+            impl->net.opt.pipeline_cache = impl->cache.get();
+        }
+#else
+        return;
+#endif
+    }
+    impl->net.opt.use_vulkan_compute = opt.vulkan;
     impl->net.opt.lightmode = true;
     // ARM 上 ncnn 默认开 fp16 存储/计算（use_fp16_* 默认为 true），无需手动设置
     if (opt.prefix.empty()) {
@@ -43,11 +100,25 @@ NcnnDetector::NcnnDetector(const DetectorOptions& o) : impl(new Impl), opt(o) {
             case Model::MegaDetector: opt.prefix = "models/mdv6_416.ncnn"; break;
         }
     }
+    if (opt.vulkan) report(2);
     if (impl->net.load_param((opt.prefix + ".param").c_str()) != 0 ||
-        impl->net.load_model((opt.prefix + ".bin").c_str()) != 0) {
+        (opt.vulkan ? !loadWeights(impl->net, opt, opt.prefix + ".bin")
+                    : impl->net.load_model((opt.prefix + ".bin").c_str()) != 0)) {
         std::fprintf(stderr, "NcnnDetector: 读取模型失败 %s\n", opt.prefix.c_str());
         return;
     }
+#if NCNN_VULKAN
+    if (opt.vulkan) {
+        if (!impl->net.opt.use_vulkan_compute || !impl->net.vulkan_device()) return;
+        int convolutions = 0;
+        for (auto* layer : impl->net.layers()) {
+            if (layer->type.find("Convolution") != 0) continue;
+            if (!layer->support_vulkan) return;
+            ++convolutions;
+        }
+        if (!convolutions) return;
+    }
+#endif
     impl->tj = tjInitDecompress();
     impl->loaded = impl->tj != nullptr;
 }
@@ -57,6 +128,31 @@ NcnnDetector::~NcnnDetector() {
 }
 
 bool NcnnDetector::ok() const { return impl->loaded; }
+
+bool NcnnDetector::cacheLoaded() const {
+#if NCNN_VULKAN
+    return impl->cacheLoaded;
+#else
+    return false;
+#endif
+}
+
+bool NcnnDetector::saveCache() const {
+#if NCNN_VULKAN
+    if (!impl->loaded || !impl->cache || opt.pipelineCache.empty()) return false;
+    std::string temp = opt.pipelineCache + ".tmp";
+    FILE* fp = std::fopen(temp.c_str(), "wb");
+    if (!fp) return false;
+    bool ok = impl->cache->save_cache(fp) == 0;
+    ok = std::fflush(fp) == 0 && ok;
+    ok = std::fclose(fp) == 0 && ok;
+    if (ok && std::rename(temp.c_str(), opt.pipelineCache.c_str()) == 0) return true;
+    std::remove(temp.c_str());
+    return false;
+#else
+    return false;
+#endif
+}
 
 std::vector<Box> NcnnDetector::detect(const Frame& f) {
     timing = {};
