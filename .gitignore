@@ -1,0 +1,6 @@
+build/
+sdk/
+third_party/ncnn-20261020/
+third_party/ncnn-build/
+third_party/ncnn-install/
+*.o
