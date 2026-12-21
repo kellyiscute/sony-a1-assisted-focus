@@ -1,12 +1,24 @@
 # α1 随行助手 · 离线试用
 
-**实验版，尚未用小米 17 和 ILCE-1 真机验证。** 先试取景，再开辅助。APK 自带最小 Ubuntu 24.04 arm64 用户空间、依赖、程序、CPU ncnn 和原始 416 模型；不含 Sony SDK。不需要 Termux、BusyBox、下载系统或手机编译。仅供持有对应授权的本人测试，勿分发 APK、SDK 或模型。
+**0.2.0 实验版，新增模型尚未用小米 17 和 ILCE-1 真机验证。** 先试取景，再开辅助。APK 自带最小 Ubuntu 24.04 arm64 用户空间、依赖、程序、CPU ncnn 和三个 416 模型；不含 Sony SDK。不需要 Termux、BusyBox、下载系统或手机编译。仅供持有对应授权的本人测试，勿分发 APK、SDK 或模型。
+
+## 从 0.1.1 升级与离线切换
+
+1. 停止并断开，确认本地仍有原 `linux_arm_v8` 目录，再用同签名 APK 覆盖安装（版本码 2 → 3）。**需重新选择一次该目录**，旧环境不会被覆盖。请勿卸载或删除 SDK 文件。建议安装前留 300 MB，导入时需至少 160 MB 可用空间。
+2. 首页点选模型，选择会保存在本机。连接后顶部显示会话模型；默认仅取景，按「开始辅助」才推理。切换须「停止并断开」，仅暂停不行。新连接只加载一个模型，清空跟踪状态，不自动恢复发令。若不满意，直接选回 YOLO11n；Android 通常不允许用旧 APK 覆盖降级。
+3. 三种模式仍按位置、面积和分数跟踪任意入选动物，不偏向猎豹、不显示物种鉴定结果。人体、车辆标签不参与选点，但误识别仍可能发生。身体框不是眼睛。
+
+| 模型 | 选点范围 |
+| --- | --- |
+| YOLO11n（默认） | 原始 COCO 十类：鸟、猫、狗、马、羊、牛、象、熊、斑马、长颈鹿 |
+| YOLOv8n OIV7 | 601 类中保留 [109 个动物标签](../src/wildlife.hpp)，含 Cheetah 106、Leopard 307、Lion 313、Antelope 9、Rhinoceros 422 等。输出较大，可能较慢 |
+| MegaDetector V6 YOLOv10 Compact | 3 类中只保留 animal 0；不区分动物种类，排除 person 1、vehicle 2 |
 
 ## 首次安装
 
 1. 将 APK 及自己合法取得的 `sdk/linux_arm_v8/` **整个目录**私下复制到手机本地，例如 `Documents/linux_arm_v8`。选择子目录而不是存储根目录。不要把私有库发到仓库或对话。目录必须包含 `libCr_Core.so`、`libmonitor_protocol.so`、`libmonitor_protocol_pf.so`，以及 `CrAdapter/` 下的 `libCr_PTP_USB.so`、`libCr_PTP_IP.so`、`libusb-1.0.so`、`libssh2.so`。版本由构建时七个文件的 SHA-256 精确限定，不是任选一个 ARM SDK。
 2. 安装 APK。如果已有 **Sui** 提供的 Shizuku API 13+，无需另装管理器；否则用 KernelSU / SukiSU 授权 **Shizuku 13+**，让它“通过 root 启动”。打开随行助手，在 Sui 或 Shizuku 弹窗中授权本 App。拒绝后可点连接重试。ADB / 无线调试 UID 2000 不可用。重启后检查服务是否已启动。
-3. 留至少 160 MB 可用空间。点「选择 linux_arm_v8 文件夹」并允许访问该目录。App 只打开指定的七个文件，经文件描述符交接。安装在独立的 `/data/local/alphafocus/<版本>/`，逐文件检查大小和 SHA-256。在私有挂载空间里启动实际 chroot，试加载 USB 适配库、解码自生成灰色 JPEG 并执行一次模型推理。成功后才切换到新目录；失败后重选。无需插相机。
+3. 留至少 160 MB 可用空间。点「选择 linux_arm_v8 文件夹」并允许访问该目录。App 只打开指定的七个文件，经文件描述符交接。安装在独立的 `/data/local/alphafocus/<版本>/`，逐文件检查大小和 SHA-256。在私有挂载空间里启动实际 chroot，试加载 USB 适配库、解码自生成灰色 JPEG 并依次自检全部三个模型。成功后才切换到新目录；失败后重选。无需插相机。
 4. 该目录不属于 Android 应用数据，卸载 APK 不会自动删除它。首版不提供自动清理旧版本；不要删除其他 chroot。App 不开网络端口，不请求联网、相机或全盘存储权限。
 
 ## 第一次连线
@@ -31,6 +43,19 @@
 
 Linux x86-64，Python 3、curl、dpkg-deb、Clang/LLD、CMake、Ninja、pkg-config、readelf。构建机还需 JDK 21、Gradle 9.8.1、Android SDK 36 / Build Tools 36、NDK 28.2.13676358、SDK CMake 3.22.1。首次构建需联网下载公开依赖；手机运行离线。不要在不受信任的构建环境中放入 SDK。
 
+先从仓库根目录用 `uv`、`bubblewrap`（需允许非特权用户命名空间）准备两个备选模型。使用独立的 Python 3.11 环境和全新构建目录，不放任何凭据、私有 SDK 或签名文件。来源和许可见 [NOTICE](../models/NOTICE.md)。仅从官方地址下载并核对固定 SHA-256；转换在无网络、无用户主目录的命名空间中执行，仅允许列出的 PyTorch / Ultralytics 层，使用 `weights_only=True`。不要为兼容其他检查点禁用这些限制。原始与中间文件在 `build/models/`，导出文件在 `models/`，不提交。转换、打包各自核验 [六个模型文件](../setup/models.sha256)，若不一致需重新验证工具链和推理结果，不要直接修改哈希。
+
+```bash
+export MODEL_VENV="$PWD/build/converter"
+uv venv --python 3.11 "$MODEL_VENV"
+uv pip install --python "$MODEL_VENV/bin/python" --only-binary :all: \
+    torch==2.9.1+cpu torchvision==0.24.1+cpu --index https://download.pytorch.org/whl/cpu
+uv pip install --python "$MODEL_VENV/bin/python" --only-binary :all: ultralytics==8.4.251 pnnx==20261020
+bash setup/convert-models.sh
+```
+
+均为 RGB、等比缩放、灰色 114 补齐、除以 255。固定输出 `out0` 为 `[4+类别数,3549]`，前四行是像素 `cx,cy,w,h`，后续为 sigmoid 分数。MDv6 采用 Ultralytics ncnn 对应的 one-to-many 分支，**不是**含 TopK 的 end-to-end `xyxy` 输出。两个备选模型先取每个候选的最高分类再过滤动物；原模型仍取最高动物类。保留分数 >0.25，按动物跨类 NMS（IoU 0.5），跟踪器另检查 ≥0.35 和面积。形状不符时自检失败，运行时暂停辅助。
+
 ```bash
 export SONY_SDK_DIR=/absolute/path/to/sdk
 export ANDROID_HOME="$HOME/Android/Sdk"
@@ -47,6 +72,8 @@ java -cp build/check app.alphafocus.CheckPayload android/build/outputs/apk/debug
 ```
 
 原有 x86-64 ncnn、libturbojpeg 开发库就绪后，`cmake -S . -B build -DSONY_SDK_DIR="$SONY_SDK_DIR"`，`cmake --build build`，运行 `build/test_tracker`、`build/af_assist_stub`、`build/test_mobile`。另可设 `LD_LIBRARY_PATH="$SONY_SDK_DIR/linux_x86_64/CrAdapter"` 运行 `build/af_assist --self-test`，不连接相机。
+
+从仓库根目录运行 `build/test_models` 验证标签、跟踪器、空场和形状拒绝。`build/detect_jpeg --model oiv7 frame.jpg`、`build/af_assist --self-test mdv6` 支持 `yolo11`（默认）、`oiv7`、`mdv6`。不要只用 `-m` 替换另一个模型的文件。
 
 ### 边界与测量
 
