@@ -3,6 +3,7 @@
 #include "CameraRemote_SDK.h"
 #include "IDeviceCallback.h"
 
+#include <arpa/inet.h>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -19,6 +20,7 @@ class Callback : public SDK::IDeviceCallback {
 public:
     std::atomic<bool> connected{false};
     std::atomic<bool> lost{false};
+    std::atomic<CrInt32u> error{0};
     bool verbose = true;
 
     void OnConnected(SDK::DeviceConnectionVersioin) override {
@@ -27,6 +29,7 @@ public:
     }
     void OnDisconnected(CrInt32u error) override {
         connected = false; lost = true;
+        this->error = error;
         if (verbose) std::fprintf(stderr, "[cam] 断开 0x%X\n", error);
     }
     void OnPropertyChanged() override {}
@@ -37,9 +40,25 @@ public:
     }
     void OnError(CrInt32u e) override {
         lost = true;
+        error = e;
         if (verbose) std::fprintf(stderr, "[cam] error 0x%X\n", e);
     }
 };
+bool authError(CrInt32u e) {
+    return e == SDK::CrError_Connect_SSH_ServerAuthenticationFailed ||
+           e == SDK::CrError_Connect_SSH_UserAuthenticationFailed ||
+           e == SDK::CrError_Connect_SSH_InvalidParameter;
+}
+
+std::string hex(const char* data, size_t size) {
+    static const char digits[] = "0123456789abcdef";
+    std::string out;
+    for (size_t i = 0; i < size; ++i) {
+        out += digits[(unsigned char)data[i] >> 4];
+        out += digits[(unsigned char)data[i] & 15];
+    }
+    return out;
+}
 }  // namespace
 
 struct SonyCamera::Impl {
@@ -48,6 +67,8 @@ struct SonyCamera::Impl {
     bool sdkInited = false;
     bool haveHandle = false;
     std::string model;
+    std::string fingerprint;
+    ConnectFailure failure = ConnectFailure::None;
     std::vector<uint8_t> lvBuf;
     std::vector<uint8_t> unnumbered;
     CrInt32u frameNo = 0;
@@ -66,52 +87,111 @@ SonyCamera::~SonyCamera() {
 
 bool SonyCamera::connected() const { return impl->haveHandle && impl->cb.connected && !impl->cb.lost; }
 std::string SonyCamera::model() const { return impl->model; }
+ConnectFailure SonyCamera::failure() const { return impl->failure; }
+std::string SonyCamera::fingerprint() const { return impl->fingerprint; }
 
 bool SonyCamera::connect() {
     std::lock_guard<std::mutex> lk(impl->mu);
     impl->lastTry = clk::now();
+    impl->failure = ConnectFailure::Other;
     if (!impl->sdkInited) {
         if (!SDK::Init()) { std::fprintf(stderr, "[cam] SDK::Init 失败\n"); return false; }
         impl->sdkInited = true;
     }
+    in_addr address{};
+    if (opt.network && !opt.ip.empty() && inet_pton(AF_INET, opt.ip.c_str(), &address) != 1) {
+        std::fprintf(stderr, "[cam] IP 地址无效\n");
+        return false;
+    }
 
     SDK::ICrEnumCameraObjectInfo* list = nullptr;
     auto err = SDK::EnumCameraObjects(&list);
-    if (err != SDK::CrError_None || !list || list->GetCount() == 0) {
+    if (err != SDK::CrError_None || !list) {
         if (list) list->Release();
-        if (opt.verbose) std::fprintf(stderr, "[cam] 没找到相机（PC 遥控模式？USB 被占用？）\n");
+        list = nullptr;
+    }
+    // USB：取第一台 USB 连接的相机；网络：取 IP 连接的 ILCE-1，填了 IP 时须一致
+    const SDK::ICrCameraObjectInfo* info = nullptr;
+    for (CrInt32u i = 0; list && i < list->GetCount(); ++i) {
+        auto* c = list->GetCameraObjectInfo(i);
+        if (!c || !c->GetModel()) continue;
+        if (c->GetIdType() != (opt.network ? SDK::CAMERAOBJECTID_TYPE_IP : SDK::CAMERAOBJECTID_TYPE_USB)) continue;
+        if (opt.singleSession && std::strcmp((const char*)c->GetModel(), "ILCE-1") != 0) continue;
+        if (opt.network && !opt.ip.empty() && c->GetIPAddress() != address.s_addr) continue;
+        info = c;
+        break;
+    }
+    SDK::ICrCameraObjectInfo* created = nullptr;
+    if (!info && opt.network && !opt.ip.empty()) {
+        CrInt8u mac[6] = {};
+        if (SDK::CreateCameraObjectInfoEthernetConnection(&created, SDK::CrCameraDeviceModel_ILCE_1, address.s_addr,
+                mac, opt.user.empty() ? SDK::CrSSHsupport_OFF : SDK::CrSSHsupport_ON) == SDK::CrError_None)
+            info = created;
+    }
+    auto release = [&] {
+        if (created) created->Release();
+        if (list) list->Release();
+        created = nullptr;
+        list = nullptr;
+    };
+    if (!info) {
+        release();
+        impl->failure = ConnectFailure::NotFound;
+        if (opt.verbose) std::fprintf(stderr, opt.network ? "[cam] 网络中没找到 ILCE-1\n" : "[cam] 没找到相机（PC 遥控模式？USB 被占用？）\n");
         return false;
     }
-    // 取第一台 USB 连接的相机
-    const SDK::ICrCameraObjectInfo* info = nullptr;
-    for (CrInt32u i = 0; i < list->GetCount(); ++i) {
-        auto* c = list->GetCameraObjectInfo(i);
-        if (c && c->GetModel() && c->GetIdType() == SDK::CAMERAOBJECTID_TYPE_USB &&
-            (!opt.singleSession || std::strcmp((const char*)c->GetModel(), "ILCE-1") == 0)) {
-            info = c;
-            break;
-        }
-    }
-    if (!info) { list->Release(); return false; }
     impl->model = (const char*)info->GetModel();
     if (opt.verbose) std::fprintf(stderr, "[cam] 找到 %s\n", impl->model.c_str());
 
-    impl->cb.connected = false; impl->cb.lost = false;
+    impl->fingerprint.clear();
+    bool ssh = opt.network && info->GetSSHsupport() == SDK::CrSSHsupport_ON;
+    char print[1024] = {};
+    CrInt32u printSize = 0;
+    if (ssh) {
+        if (opt.user.empty() || opt.password.empty()) {
+            release();
+            impl->failure = ConnectFailure::NeedCredentials;
+            return false;
+        }
+        auto* target = const_cast<SDK::ICrCameraObjectInfo*>(info);
+        err = SDK::GetFingerprint(target, print, &printSize);
+        if (err != SDK::CrError_None || printSize == 0 || printSize > sizeof print) {
+            release();
+            std::fprintf(stderr, "[cam] 读取 SSH 指纹失败 0x%X\n", (unsigned)err);
+            return false;
+        }
+        impl->fingerprint = hex(print, printSize);
+        if (!opt.pinnedFingerprint.empty() && opt.pinnedFingerprint != impl->fingerprint) {
+            release();
+            impl->failure = ConnectFailure::Fingerprint;
+            return false;
+        }
+    }
+
+    impl->cb.connected = false; impl->cb.lost = false; impl->cb.error = 0;
     impl->frameNo = 0;
     impl->unnumbered.clear();
     err = SDK::Connect(const_cast<SDK::ICrCameraObjectInfo*>(info), &impl->cb, &impl->handle,
-                       SDK::CrSdkControlMode_Remote, SDK::CrReconnecting_OFF);
-    list->Release();
+                       SDK::CrSdkControlMode_Remote, SDK::CrReconnecting_OFF,
+                       ssh ? opt.user.c_str() : nullptr, ssh ? opt.password.c_str() : nullptr,
+                       ssh ? print : nullptr, ssh ? printSize : 0);
+    release();
     if (err != SDK::CrError_None) {
+        if (authError(err)) impl->failure = ConnectFailure::Auth;
         std::fprintf(stderr, "[cam] Connect 失败 0x%X\n", (unsigned)err);
         return false;
     }
     impl->haveHandle = true;
 
-    // 等 OnConnected 回调（最多 5 秒）
-    for (int i = 0; i < 100 && !impl->cb.connected && !impl->cb.lost; ++i)
+    // 等 OnConnected 回调：USB 最多 5 秒；网络首次可能要在机身上确认配对
+    int waitMs = opt.network ? opt.pairingWaitMs : 5000;
+    for (int i = 0; i < waitMs / 50 && !impl->cb.connected && !impl->cb.lost; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    if (!impl->cb.connected) { std::fprintf(stderr, "[cam] 等待连接超时\n"); return false; }
+    if (!impl->cb.connected) {
+        if (authError(impl->cb.error)) impl->failure = ConnectFailure::Auth;
+        std::fprintf(stderr, "[cam] 等待连接超时\n");
+        return false;
+    }
 
     CrInt32u enabled = 0;
     auto key = SDK::Setting_Key_EnableLiveView;
@@ -119,6 +199,7 @@ bool SonyCamera::connect() {
         enabled == SDK::CrDeviceSetting_Disable &&
         SDK::SetDeviceSetting(impl->handle, key, SDK::CrDeviceSetting_Enable) != SDK::CrError_None)
         std::fprintf(stderr, "[cam] 无法开启 SDK 实时取景\n");
+    impl->failure = ConnectFailure::None;
     return connected();
 }
 

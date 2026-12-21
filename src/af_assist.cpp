@@ -38,6 +38,7 @@ int main() {
 #ifdef HAVE_SONY_CAMERA
 #include "sony_camera.hpp"
 #include "mobile_session.hpp"
+#include <cerrno>
 #include <dirent.h>
 #include <dlfcn.h>
 #include <fstream>
@@ -64,10 +65,29 @@ static char probeUsb() {
     return result;
 }
 
+static std::string env(const char* name) {
+    const char* value = std::getenv(name);
+    return value ? value : "";
+}
+
+// 网络连接（搜索、配对）可能远超 USB 的几秒，期间积压的心跳先读掉；收到别的指令就不再继续
+static int drainHeartbeats(int control) {
+    char buf[256];
+    for (;;) {
+        auto n = recv(control, buf, sizeof buf, MSG_DONTWAIT);
+        if (n < 0) return errno == EAGAIN || errno == EWOULDBLOCK ? -1 : 1;
+        if (n == 0) return 0;
+        for (ssize_t i = 0; i < n; ++i)
+            if (buf[i] != 'H') return buf[i] == 'Q' ? 0 : 1;
+    }
+}
+
 static bool selfTest(NcnnDetector& det) {
-    auto usb = dlopen("libCr_PTP_USB.so", RTLD_NOW | RTLD_LOCAL);
-    if (!usb) return false;
-    dlclose(usb);
+    for (const char* adapter : {"libCr_PTP_USB.so", "libCr_PTP_IP.so"}) {
+        auto library = dlopen(adapter, RTLD_NOW | RTLD_LOCAL);
+        if (!library) return false;
+        dlclose(library);
+    }
     auto encoder = tjInitCompress();
     if (!encoder) return false;
     std::vector<uint8_t> rgb(416 * 416 * 3, 114);
@@ -103,12 +123,34 @@ int main(int argc, char** argv) {
             local = std::make_unique<NcnnDetector>(dopt);
             if (!local->ok()) return 1;
         }
-        char usb = probeUsb();
-        if (send(3, &usb, 1, MSG_DONTWAIT | MSG_NOSIGNAL) != 1) return 1;
         SonyCameraOptions options;
         options.singleSession = true;
+        options.network = env("AF_LINK") == "ip";
+        if (options.network) {
+            options.ip = env("AF_IP");
+            options.user = env("AF_USER");
+            options.password = env("AF_PASSWORD");
+            options.pinnedFingerprint = env("AF_FINGERPRINT");
+        }
+        unsetenv("AF_PASSWORD");
+        char usb = options.network ? 'W' : probeUsb();
+        if (send(3, &usb, 1, MSG_DONTWAIT | MSG_NOSIGNAL) != 1) return 1;
         SonyCamera camera(options);
-        if (!camera.connect()) return 21;
+        if (!camera.connect()) {
+            switch (camera.failure()) {
+                case ConnectFailure::NotFound: return options.network ? 23 : 21;
+                case ConnectFailure::Fingerprint: return 24;
+                case ConnectFailure::NeedCredentials: return 25;
+                case ConnectFailure::Auth: return 26;
+                default: return options.network ? 27 : 21;
+            }
+        }
+        std::string print = camera.fingerprint();
+        if (!print.empty() && print.size() <= 2048) {
+            std::string message = "K" + std::to_string(print.size()) + ":" + print;
+            if (send(3, message.data(), message.size(), MSG_NOSIGNAL) != (ssize_t)message.size()) return 1;
+        }
+        if (int code = drainHeartbeats(3); code >= 0) return code;
         if (gpu) return runMobileGpu(camera, dopt.model, 3, 4, 5);
         return runMobile(camera, *local, local->lastTiming(), 3, 4);
     }

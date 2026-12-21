@@ -27,7 +27,7 @@ public final class RootService extends IRoot.Stub {
         owner = context.getApplicationInfo().uid;
     }
 
-    private static native int enter(String dir, int control, int preview, String model, int gpu);
+    private static native int enter(String dir, int control, int preview, String model, int gpu, String[] link);
 
     private void authorize() {
         if (Process.myUid() != 0 || Binder.getCallingUid() != owner)
@@ -106,7 +106,7 @@ public final class RootService extends IRoot.Stub {
                     for (String path : new String[]{"dev/null","dev/urandom"})
                         Files.createFile(new File(STAGE, path).toPath());
                     for (WildlifeModel model : WildlifeModel.values()) {
-                        int code = enter(STAGE.getPath(), -1, -1, model.id, -1);
+                        int code = enter(STAGE.getPath(), -1, -1, model.id, -1, null);
                         if (code != 0) return model.title + " · " + reason(code);
                     }
                     Os.rename(STAGE.getPath(), ROOT.getPath());
@@ -125,15 +125,16 @@ public final class RootService extends IRoot.Stub {
     }
 
     @Override public String run(ParcelFileDescriptor control, ParcelFileDescriptor preview, String model,
-                                ParcelFileDescriptor gpu) {
+                                ParcelFileDescriptor gpu, String[] link) {
         try {
             return exclusive(() -> {
                 if (WildlifeModel.find(model) == null) return "未知模型，请重新选择";
+                if (link == null || link.length > 5) return "连接设置无效";
                 privateDir(ROOT);
                 for (Entry entry : Payload.RUNTIME) entry.check(ROOT);
                 for (Entry entry : Payload.SDK) entry.check(new File(ROOT, "opt/af"));
                 int code = enter(ROOT.getPath(), control.getFd(), preview.getFd(), model,
-                        gpu == null ? -1 : gpu.getFd());
+                        gpu == null ? -1 : gpu.getFd(), link);
                 return code == 0 ? "已停止并断开" : reason(code);
             });
         } finally {
@@ -150,6 +151,11 @@ public final class RootService extends IRoot.Stub {
             case 2: step = "取景中断，请检查 USB 和机身实时取景后重新连接"; break;
             case 21: step = "SDK 未连上 USB ILCE-1：检查 PC 遥控、线材及占用"; break;
             case 22: step = "GPU 超时或推理失败，已断开 · 可改用 CPU"; break;
+            case 23: step = "Wi-Fi 中没找到 ILCE-1：确认相机已连上同一网络并开启 PC 遥控，或填写相机 IP"; break;
+            case 24: step = "相机 SSH 指纹与上次不同，已拒绝连接 · 确认是自己的相机后可清除记住的指纹"; break;
+            case 25: step = "相机开启了访问认证，请填写机身上显示的用户名和密码"; break;
+            case 26: step = "访问认证失败：用户名或密码不对"; break;
+            case 27: step = "Wi-Fi 连接失败：检查相机 PC 遥控设置，首次连接请在机身上确认配对"; break;
             case 32: step = "无法创建私有挂载命名空间"; break;
             case 34: case 35: case 36: step = "无法挂载 proc、sys 或设备节点"; break;
             case 37: step = "无法挂载 /dev/bus/usb，请检查 OTG 和访问权限"; break;
