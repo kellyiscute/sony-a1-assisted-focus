@@ -5,6 +5,12 @@ import android.content.*;
 import android.content.pm.PackageManager;
 import android.graphics.Insets;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.graphics.Canvas;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.RectF;
 import android.hardware.usb.UsbManager;
 import android.os.*;
 import android.view.*;
@@ -26,7 +32,7 @@ public final class MainActivity extends Activity {
         @Override public void run() {
             idle();
             if (useGpu && foreground && session == null && Gpu.state() == Gpu.State.PREPARING)
-                inference.postDelayed(this, 500);
+                inference.postDelayed(this, 250);
         }
     };
     private final Runnable gpuChanged = () -> {
@@ -34,6 +40,8 @@ public final class MainActivity extends Activity {
         gpuTick.run();
     };
     private Button primary, stop;
+    private Drawable buttonBackground;
+    private Bar progressBar;
     private Finder finder;
     private Session session;
     private IRoot service;
@@ -263,6 +271,15 @@ public final class MainActivity extends Activity {
         primary.setText(busy ? "处理中…" : service == null ? "连接 " + provider() :
                 blocked ? "等待 GPU 就绪…" : retry ? "重新准备 GPU" :
                 installed ? "连接相机 · 仅取景" : "选择 linux_arm_v8 文件夹");
+        if (blocked && preparing && !busy && service != null) {
+            primary.setBackgroundTintList(null);
+            primary.setBackground(progressBar);
+            progressBar.set(Gpu.fraction());
+            primary.setText(Gpu.bar());
+        } else if (primary.getBackground() != buttonBackground) {
+            primary.setBackground(buttonBackground);
+            primary.setBackgroundTintList(android.content.res.ColorStateList.valueOf(AMBER));
+        }
         inference.setText(!useGpu ? "CPU · 连接时加载，沿用 Ubuntu 推理" :
                 gpu == Gpu.State.READY ? "GPU 已就绪 · Vulkan 已预热" + Gpu.readyNote() + "\nJPEG 解码和前后处理仍用 CPU" :
                 gpu == Gpu.State.SESSION ? "等待上次 GPU 会话结束，可切回 CPU" :
@@ -387,6 +404,8 @@ public final class MainActivity extends Activity {
         primary.setOnClickListener(v -> action());
         primary.setBackgroundTintList(android.content.res.ColorStateList.valueOf(AMBER));
         primary.setTextColor(0xff101416);
+        buttonBackground = primary.getBackground();
+        progressBar = new Bar(dp(4), dp(6), dp(4));
         actions.addView(primary, new LinearLayout.LayoutParams(0, dp(58), 1));
         stop = new Button(this);
         stop.setText("停止并断开");
@@ -397,5 +416,43 @@ public final class MainActivity extends Activity {
         actions.addView(stop, new LinearLayout.LayoutParams(-2, dp(58)));
         body.addView(actions);
         setContentView(body);
+    }
+
+    private static final class Bar extends Drawable {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF box = new RectF();
+        private final float inset, gap, radius;
+        private float fraction;
+
+        Bar(float inset, float gap, float radius) {
+            this.inset = inset;
+            this.gap = gap;
+            this.radius = radius;
+        }
+
+        void set(float value) {
+            value = Math.max(0, Math.min(1, value));
+            if (value != fraction) {
+                fraction = value;
+                invalidateSelf();
+            }
+        }
+
+        @Override public void draw(Canvas canvas) {
+            box.set(getBounds());
+            box.inset(inset, gap);
+            paint.setColor(0xffb8c2c6);
+            canvas.drawRoundRect(box, radius, radius, paint);
+            if (fraction <= 0) return;
+            canvas.save();
+            canvas.clipRect(box.left, box.top, box.left + box.width() * fraction, box.bottom);
+            paint.setColor(AMBER);
+            canvas.drawRoundRect(box, radius, radius, paint);
+            canvas.restore();
+        }
+
+        @Override public void setAlpha(int alpha) {}
+        @Override public void setColorFilter(ColorFilter filter) {}
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     }
 }

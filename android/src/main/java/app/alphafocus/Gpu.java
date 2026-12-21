@@ -27,6 +27,7 @@ final class Gpu {
     private static volatile int generation;
     private static volatile boolean linked;
     private static volatile long started, estimate, took;
+    private static volatile long[] curve;
     private static volatile boolean reused;
     private static volatile int step;
     private static State state = State.OFF;
@@ -36,6 +37,7 @@ final class Gpu {
     private static native long load(String model, String prefix, String cache);
     private static native void progress(long[] out);
     private static native void cancel();
+    private static native long[] profile();
     private static native boolean serve(long handle, int fd);
     private static native void release(long handle);
 
@@ -93,6 +95,7 @@ final class Gpu {
         File cache = new File(app.getFilesDir(), "gpu/" + model.id + ".cache");
         String key = model.id + (cache.isFile() ? ".cached" : ".fresh");
         estimate = timings(app).getLong(key, 0);
+        curve = parse(timings(app).getString(key + ".curve", ""));
         started = SystemClock.uptimeMillis();
         step = 0;
         String prefix = "opt/af/models/" + (model == WildlifeModel.YOLO11 ? "yolo11n" : model.id) + "_416.ncnn";
@@ -119,11 +122,17 @@ final class Gpu {
             linked = true;
             if (ticket != generation) return;
             step = 1;
+            long offset = SystemClock.uptimeMillis() - started;
             network = load(model.id, new File(dir, prefix).getPath(), cache.getPath());
             if (network != 0) {
                 loaded = model;
                 took = SystemClock.uptimeMillis() - started;
-                timings(app).edit().putLong(key, took).apply();
+                StringBuilder points = new StringBuilder("0:0");
+                long[] measured = profile();
+                for (int i = 0; measured != null && i + 1 < measured.length; i += 2)
+                    points.append(',').append(offset + measured[i]).append(':').append(measured[i + 1]);
+                points.append(',').append(took).append(":1000");
+                timings(app).edit().putLong(key, took).putString(key + ".curve", points.toString()).apply();
             }
         } catch (Exception | LinkageError e) {
             network = 0;
@@ -138,24 +147,80 @@ final class Gpu {
         return reused ? " · 沿用已加载的模型" : String.format(Locale.ROOT, " · 本次准备 %.1f 秒", took / 1000f);
     }
 
-    static String describe() {
-        if (state != State.PREPARING) return null;
-        int current = step;
-        long elapsed = started == 0 || current < 0 ? 0 : SystemClock.uptimeMillis() - started;
+    private static long[] parse(String text) {
+        if (text.isEmpty()) return null;
+        String[] parts = text.split(",");
+        long[] out = new long[parts.length * 2];
+        try {
+            for (int i = 0; i < parts.length; i++) {
+                String[] pair = parts[i].split(":");
+                out[2 * i] = Long.parseLong(pair[0]);
+                out[2 * i + 1] = Long.parseLong(pair[1]);
+                if (i > 0 && (out[2 * i] < out[2 * i - 2] || out[2 * i + 1] < out[2 * i - 1])) return null;
+            }
+        } catch (RuntimeException e) {
+            return null;
+        }
+        return parts.length >= 2 && out[out.length - 2] > 0 ? out : null;
+    }
+
+    private static final class Snapshot {
+        int stage;
+        long work, elapsed;
         String detail = "";
+    }
+
+    private static Snapshot sample() {
+        Snapshot now = new Snapshot();
+        int current = step;
+        now.elapsed = started == 0 || current < 0 ? 0 : SystemClock.uptimeMillis() - started;
         if (current >= 1 && linked) {
             synchronized (progress) {
                 progress(progress);
                 current = (int) progress[0];
+                now.work = progress[3];
                 if (current == 3 && progress[2] > 0)
-                    detail = String.format(Locale.ROOT, " %.1f / %.1f MB", progress[1] / 1048576f, progress[2] / 1048576f);
-                if (current == 4) detail = " " + progress[1] + " / " + progress[2];
+                    now.detail = String.format(Locale.ROOT, " %.1f / %.1f MB", progress[1] / 1048576f, progress[2] / 1048576f);
+                if (current == 4) now.detail = " " + progress[1] + " / " + progress[2];
             }
-            current = Math.max(1, Math.min(current, STEPS.length - 1));
+            current = Math.max(1, Math.min(current, STEPS.length));
         }
-        current = Math.max(0, current);
+        now.stage = Math.max(0, current);
+        return now;
+    }
+
+    static float fraction() {
+        if (state != State.PREPARING) return 0;
+        Snapshot now = sample();
+        long[] points = curve;
+        if (points == null) return now.work / 1000f;
+        long total = points[points.length - 2];
+        for (int i = 2; i < points.length; i += 2) {
+            if (now.work > points[i + 1]) continue;
+            long w0 = points[i - 1], w1 = points[i + 1], t0 = points[i - 2], t1 = points[i];
+            float t = w1 == w0 ? t1 : t0 + (t1 - t0) * (float) (now.work - w0) / (w1 - w0);
+            return Math.min(1f, t / total);
+        }
+        return 1f;
+    }
+
+    static String bar() {
+        Snapshot now = sample();
+        long[] points = curve;
+        String text = String.format(Locale.ROOT, "%s %d%% · 已用 %d 秒", points != null ? "预计" : "进度",
+                Math.round(fraction() * 100), now.elapsed / 1000);
+        return points != null && now.elapsed > points[points.length - 2] ? text + " · 已超上次" : text;
+    }
+
+    static String describe() {
+        if (state != State.PREPARING) return null;
+        Snapshot now = sample();
+        int current = Math.min(now.stage, STEPS.length - 1);
         StringBuilder text = new StringBuilder(String.format(Locale.ROOT, "GPU 准备中 · 已用 %d 秒\n%s %s%s",
-                elapsed / 1000, current < 5 ? "第 " + (current + 1) + "/5 步" : "收尾", STEPS[current], detail));
+                now.elapsed / 1000, current < 5 ? "第 " + (current + 1) + "/5 步" : "收尾",
+                now.stage > 5 ? "完成" : STEPS[current], now.detail));
+        long elapsed = now.elapsed;
+        if (curve == null) text.append("\n按钮进度按已完成步骤和已读权重计，不是时间比例");
         long last = estimate;
         if (last <= 0) text.append("\n本机首次准备此模型，暂无预计时间");
         else if (elapsed <= last) text.append(String.format(Locale.ROOT, "\n预计还需约 %d 秒（上次共 %d 秒）",
