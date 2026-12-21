@@ -1,18 +1,53 @@
-# sony-a1-assisted-focus
+# AlphaFocus · 索尼 α1 随行助手
 
-在 root 过的安卓手机上，读取索尼 A1 的实时画面，用 YOLO11n 识别动物，把相机的对焦点移到目标动物身上；合焦和眼部识别仍由相机完成。
+拍野生动物时，α1 有时会对焦在前景的枝叶上。AlphaFocus 通过 USB 读取相机实时画面，在手机上检测、跟踪动物，把对焦区域移到目标身上。**手机选点，α1 负责眼部识别和合焦。助手不会模拟半按或触发快门。**
 
-手机首选 [Android 离线安装与验收](android/README.md)。仅支持 root 模式 Shizuku，尚待小米 17 + ILCE-1 实机验收。旧命令行路线和研究记录见 [HANDOFF.md](HANDOFF.md)。
+**当前版本：0.2.0 试用版**。已有签名试用包，支持在手机上离线切换三种动物检测模型。新版尚未在小米 17 和 α1 上实测。
 
+**0.1.1 实测**：Kelly 用已 root 的小米 17（Android 16）直连 Sony α1（ILCE-1），仅取景约 **30 fps**，开启辅助后约 **13 fps**，并确认机身自动对焦正常。这些数据只适用于当时的组合，不能推算新版帧率、端到端延迟或长时间运行的稳定性。
+
+## 出发前准备
+
+- **相机和线材**：Sony α1、支持数据传输的 USB-C 线，手机作为 OTG 主机。
+- **手机**：已 root 的小米 17。通过 root 启动 Shizuku 13+；如果已有 Sui 提供 Shizuku API 13+，无需另装管理器。ADB 或无线调试模式不适用。
+- **软件**：可信的签名 APK（可[从源码构建](#从源码构建)）和自行向 Sony 申请的 Camera Remote SDK（CrSDK）。仓库和 APK 都不含 Sony SDK。将 `linux_arm_v8/` 整个目录私下复制到手机本地，保留 `CrAdapter/`。导入时会核对 7 个库的 SHA-256，必须与构建 APK 时的版本一致。
+
+APK 内置最小 Ubuntu 24.04 arm64 运行环境。Android 负责界面和授权，Shizuku 的 root 服务启动 Ubuntu chroot，CrSDK 在其中与相机通信，ncnn 在 CPU 上运行检测模型。手机无需另装 Ubuntu，拍摄时无需联网。
+
+## 安装 0.2.0 与第一次试拍
+
+建议安装前预留 **300 MB**，导入时至少要有 160 MB 可用空间。从 0.1.1 升级时，先「停止并断开」，确认原 `linux_arm_v8/` 目录还在，用同签名 APK 覆盖安装，不必卸载。升级后需**重新选择一次 SDK 目录**。
+
+1. **先不接相机。** 安装 APK，打开「α1 随行助手」，在 Sui 或 Shizuku 弹窗中授权。点「选择 linux_arm_v8 文件夹」，等 Ubuntu 和三个模型自检通过。
+2. **配置机身。** 选照片模式、USB「PC 遥控」，开启实时取景。建议用 AF-C、「跟踪：定点」和动物眼部识别。退出其他遥控或导图应用，再用 USB 直连。
+3. **先看画面。** 在首页选模型（默认 YOLO11n），点「连接相机 · 仅取景」。核对顶部的模型名，确认画面连续更新约 30 秒。此时手机不发对焦指令。
+4. **再试移点。** 在另一块屏幕上播放动物视频，将相机对准屏幕，点「开始辅助」。黄框是手机选中的动物，十字是建议对焦点，**不是机身合焦确认**。观察机身实际对焦位置是否跟着动物移动；方向不对就暂停。
+
+**需要接手时**，点「暂停辅助」，等确认后手机停止发送新指令，保留取景；已经发给 SDK 的指令无法撤回。要交还机身控制，点「停止并断开」。切到后台、锁屏或断线都会结束会话，手动重连后仍从仅取景开始。手机无响应时先拔线，改用机身操作。
+
+遇到授权失败、SDK 校验不通过或没有画面，见 [Android 现场排查](android/README.md#现场排查)。
+
+## 拍猎豹时，模型能做什么？
+
+需要猎豹标签可先试 **OIV7**，只希望找到动物可试 **MegaDetector**。应用会记住选择。换模型要先「停止并断开」，仅暂停不够。
+
+- **YOLO11n（默认）**：沿用 0.1.1 的模型，保留 COCO 中的 10 类动物。没有猎豹标签，可能把猎豹认成其他动物，也可能漏检。
+- **YOLOv8n OIV7**：保留 109 个动物标签，含猎豹、花豹和狮子，推理可能较慢。
+- **MegaDetector V6 YOLOv10 Compact**：只用 `animal` 类选点，适合只关心动物位置、不区分物种的场景。
+
+**有猎豹标签不等于优先锁定猎豹。** 多只动物同框时，助手优先跟随上一只；重新选目标时，更偏向面积大、靠近画面中心、检测分数高的动物。只露出半身或被草遮挡时，三种模型都可能漏检或选错目标。
+
+## 从源码构建
+
+在 Linux x86-64 上先按 [模型准备与构建说明](android/README.md#开发与复验) 配置工具链和独立的 Python 3.11 环境，再运行 `bash setup/convert-models.sh`，下载并转换两个备选模型。首次构建需联网。转换环境中不要放入私有 SDK 或签名文件。见 [模型来源与许可](models/NOTICE.md)。
+
+模型就绪后，设置 `SONY_SDK_DIR` 指向含 `headers/` 和 `linux_arm_v8/` 的私有 SDK 根目录，`ANDROID_HOME` 指向 Android SDK。在仓库根目录运行：
+
+```bash
+bash setup/build-arm64.sh
+gradle -p android assembleDebug lintDebug
 ```
-src/af_core.hpp          目标选择/跟踪/主循环（与 SDK 无关）
-src/ncnn_detector.*      IDetector：libjpeg-turbo + ncnn + YOLO11n
-src/af_assist.cpp        主程序（-DSTUB 为逻辑回归测试）
-tests/test_tracker.cpp   跟踪逻辑测试
-tools/detect_jpeg.cpp    对 JPEG 离线检测、出画框图
-models/                  yolo11n 416×416 ncnn 模型（AGPL-3.0，来自 Ultralytics）
-third_party/             ncnn 20261020 源码（离线编译用）
-setup/                   手机端：环境检查、建 chroot、装依赖、编译、USB 检查
-```
 
-索尼 Camera Remote SDK 受许可协议限制，不放进本仓库（放在 `sdk/` 下会被 `.gitignore` 忽略）。
+调试包位于 `android/build/outputs/apk/debug/AlphaFocus-debug.apk`。实际试用请改用 `assembleRelease`，再用 `apksigner` 在本机签名。只给可信应用授予 root 权限；请勿上传 SDK、签名密钥或分发试用包。
+
+实现细节：[目标选择与跟踪](src/af_core.hpp) · [取景与辅助控制](src/mobile_session.cpp) · [相机通信](src/sony_camera.cpp) · [早期实验记录](HANDOFF.md)
