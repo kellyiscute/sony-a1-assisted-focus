@@ -22,7 +22,17 @@ public final class MainActivity extends Activity {
     private RadioGroup models;
     private WildlifeModel selected;
     private boolean useGpu;
-    private final Runnable gpuChanged = this::idle;
+    private final Runnable gpuTick = new Runnable() {
+        @Override public void run() {
+            idle();
+            if (useGpu && foreground && session == null && Gpu.state() == Gpu.State.PREPARING)
+                inference.postDelayed(this, 500);
+        }
+    };
+    private final Runnable gpuChanged = () -> {
+        inference.removeCallbacks(gpuTick);
+        gpuTick.run();
+    };
     private Button primary, stop;
     private Finder finder;
     private Session session;
@@ -78,6 +88,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         foreground = true;
+        gpuChanged.run();
         if (!busy && session == null) {
             if (service == null || !authorized()) connect(false);
             else idle();
@@ -186,7 +197,10 @@ public final class MainActivity extends Activity {
                     .putExtra(Intent.EXTRA_LOCAL_ONLY, true), SDK);
             return;
         }
-        if (useGpu && Gpu.state() != Gpu.State.READY) return;
+        if (useGpu && Gpu.state() != Gpu.State.READY) {
+            if (Gpu.state() == Gpu.State.FAILED || Gpu.state() == Gpu.State.CANCELLED) Gpu.select(this, selected);
+            return;
+        }
         UsbManager usb = getSystemService(UsbManager.class);
         boolean sony = usb != null && usb.getDeviceList().values().stream()
                 .anyMatch(device -> device.getVendorId() == 0x054c);
@@ -198,6 +212,7 @@ public final class MainActivity extends Activity {
         finder.setVisibility(View.VISIBLE);
         finder.setKeepScreenOn(true);
         metrics.setText("等待首帧…");
+        stop.setText("停止并断开");
         stop.setVisibility(View.VISIBLE);
         stop.setEnabled(true);
         mode(false, false);
@@ -237,17 +252,23 @@ public final class MainActivity extends Activity {
         setup.setVisibility(View.VISIBLE);
         for (int i = 0; i < models.getChildCount(); i++) models.getChildAt(i).setEnabled(!busy);
         finder.setVisibility(View.GONE);
-        stop.setVisibility(View.GONE);
-        boolean blocked = installed && useGpu && Gpu.state() != Gpu.State.READY;
+        Gpu.State gpu = useGpu ? Gpu.state() : Gpu.State.OFF;
+        boolean preparing = gpu == Gpu.State.PREPARING;
+        stop.setText("取消 GPU 准备");
+        stop.setEnabled(true);
+        stop.setVisibility(preparing ? View.VISIBLE : View.GONE);
+        boolean retry = installed && (gpu == Gpu.State.FAILED || gpu == Gpu.State.CANCELLED);
+        boolean blocked = installed && useGpu && gpu != Gpu.State.READY && !retry;
         primary.setEnabled(!busy && !blocked);
         primary.setText(busy ? "处理中…" : service == null ? "连接 " + provider() :
-                blocked ? (Gpu.state() == Gpu.State.FAILED ? "GPU 不可用 · 请切换 CPU" : "等待 GPU 就绪…") :
+                blocked ? "等待 GPU 就绪…" : retry ? "重新准备 GPU" :
                 installed ? "连接相机 · 仅取景" : "选择 linux_arm_v8 文件夹");
         inference.setText(!useGpu ? "CPU · 连接时加载，沿用 Ubuntu 推理" :
-                Gpu.state() == Gpu.State.READY ? "GPU 已就绪 · Vulkan 已预热；JPEG 解码和前后处理仍用 CPU" :
-                Gpu.state() == Gpu.State.SESSION ? "等待上次 GPU 会话结束，可切回 CPU" :
-                Gpu.state() == Gpu.State.FAILED ? "GPU 加载或推理失败 · 请选择 CPU，或切回 GPU 重试" :
-                "GPU 准备中 · 正在加载并预热，可能需要几十秒，可切回 CPU");
+                gpu == Gpu.State.READY ? "GPU 已就绪 · Vulkan 已预热" + Gpu.readyNote() + "\nJPEG 解码和前后处理仍用 CPU" :
+                gpu == Gpu.State.SESSION ? "等待上次 GPU 会话结束，可切回 CPU" :
+                gpu == Gpu.State.FAILED ? "GPU 加载或推理失败 · 可点「重新准备 GPU」或切回 CPU" :
+                gpu == Gpu.State.CANCELLED ? "GPU 准备已取消 · 可点「重新准备 GPU」或切回 CPU" :
+                Gpu.describe() + "\n可随时取消，或切回 CPU");
         guide.setText(installed ?
                 "USB 数据线直连 · PC 遥控模式\nAF-C · 跟踪：定点 · 动物眼部识别\n\n默认仅取景。切到后台或锁屏即断开。" :
                 "请先授权 Sui 或 root 模式 Shizuku。\n\n首次安装或升级后，请选择本人获授权的 Sony SDK 目录 linux_arm_v8，包含 CrAdapter。无需联网，旧环境保留。");
@@ -369,7 +390,10 @@ public final class MainActivity extends Activity {
         actions.addView(primary, new LinearLayout.LayoutParams(0, dp(58), 1));
         stop = new Button(this);
         stop.setText("停止并断开");
-        stop.setOnClickListener(v -> { if (session != null) session.stop(null); });
+        stop.setOnClickListener(v -> {
+            if (session != null) session.stop(null);
+            else Gpu.abort();
+        });
         actions.addView(stop, new LinearLayout.LayoutParams(-2, dp(58)));
         body.addView(actions);
         setContentView(body);

@@ -1,4 +1,5 @@
 #include "gpu_channel.hpp"
+#include <atomic>
 #include <jni.h>
 
 namespace {
@@ -15,23 +16,52 @@ std::string text(JNIEnv* env, jstring value) {
     env->ReleaseStringUTFChars(value, p);
     return result;
 }
+
+std::atomic<bool> cancelled{false};
+std::atomic<long long> stage{0}, done{0}, total{0};
+
+void report(int s, long long d, long long t) {
+    total = t;
+    done = d;
+    stage = s;
+}
 }
 
 extern "C" JNIEXPORT jlong JNICALL Java_app_alphafocus_Gpu_load(
-        JNIEnv* env, jclass, jstring id, jstring prefix) {
+        JNIEnv* env, jclass, jstring id, jstring prefix, jstring cache) {
+    cancelled = false;
+    report(1, 0, 0);
     DetectorOptions options;
     options.vulkan = true;
+    options.cancel = &cancelled;
+    options.progress = [](int s, size_t d, size_t t) { report(s, d, t); };
     if (!options.select(text(env, id))) return 0;
     options.prefix = text(env, prefix);
+    options.pipelineCache = text(env, cache);
     if (options.prefix.empty()) return 0;
     auto net = std::make_unique<Network>(options);
-    if (!net->detector.ok()) return 0;
+    if (!net->detector.ok() || cancelled) return 0;
     std::vector<uint8_t> gray(416 * 416 * 3, 114);
     for (int i = 0; i < 3; ++i) {
+        report(4, i, 3);
         net->detector.detectRgb(gray.data(), 416, 416);
-        if (net->detector.lastTiming().inferMs <= 0) return 0;
+        if (net->detector.lastTiming().inferMs <= 0 || cancelled) return 0;
+    }
+    report(4, 3, 3);
+    if (!net->detector.cacheLoaded() && !options.pipelineCache.empty()) {
+        report(5, 0, 0);
+        net->detector.saveCache();
     }
     return reinterpret_cast<jlong>(net.release());
+}
+
+extern "C" JNIEXPORT void JNICALL Java_app_alphafocus_Gpu_progress(JNIEnv* env, jclass, jlongArray out) {
+    jlong values[4] = {stage, done, total, 0};
+    env->SetLongArrayRegion(out, 0, 4, values);
+}
+
+extern "C" JNIEXPORT void JNICALL Java_app_alphafocus_Gpu_cancel(JNIEnv*, jclass) {
+    cancelled = true;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL Java_app_alphafocus_Gpu_serve(
