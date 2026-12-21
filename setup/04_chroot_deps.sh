@@ -6,7 +6,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
     build-essential cmake pkg-config git curl ca-certificates xz-utils unzip less nano \
-    libusb-1.0-0-dev libturbojpeg0-dev usbutils htop
+    libusb-1.0-0-dev libudev1 libturbojpeg0-dev usbutils htop
 # Claude Code（官方安装脚本，支持 linux arm64）
 if ! command -v claude >/dev/null; then
     curl -fsSL https://claude.ai/install.sh | bash

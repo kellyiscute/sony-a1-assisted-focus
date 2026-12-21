@@ -30,13 +30,13 @@ int main() {
 }
 #else
 // ====================================================================
-// 实机：SonyCamera 由手机端在核实 SDK 后实现（见 HANDOFF.md 任务 6）。
+// 实机：CMake 给了 SONY_SDK_DIR 时定义 HAVE_SONY_CAMERA 并链接 src/sony_camera.cpp（见 HANDOFF.md 任务 6）。
 #include "ncnn_detector.hpp"
 #include <cstdlib>
+#include <iostream>
 #include <string>
-#if __has_include("sony_camera.hpp")
+#ifdef HAVE_SONY_CAMERA
 #include "sony_camera.hpp"
-#define HAVE_SONY_CAMERA 1
 #endif
 
 int main(int argc, char** argv) {
@@ -54,10 +54,25 @@ int main(int argc, char** argv) {
     SonyCamera cam;
     if (!cam.connect()) { std::fprintf(stderr, "连接相机失败\n"); return 1; }
     Config cfg;
-    run(cam, det, cfg);
+    // 最简单的开关（任务 10 的临时版）：终端里输入 p 回车 = 暂停/恢复，q 回车 = 退出
+    std::atomic<bool> stop{false}, paused{false};
+    std::thread keys([&] {
+        std::string line;
+        while (!stop && std::getline(std::cin, line)) {
+            if (line == "q") stop = true;
+            else if (line == "p") {
+                paused = !paused;
+                std::fprintf(stderr, paused ? "== 已暂停，对焦交还手动 ==\n" : "== 已恢复 ==\n");
+            }
+        }
+    });
+    std::fprintf(stderr, "运行中：p 回车 暂停/恢复，q 回车 退出\n");
+    run(cam, det, cfg, -1, &stop, &paused);
+    stop = true;
+    keys.detach();
     return 0;
 #else
-    std::fprintf(stderr, "还没有 SonyCamera 实现（src/sony_camera.hpp），见 HANDOFF.md 任务 6\n");
+    std::fprintf(stderr, "没有接入索尼 SDK：用 cmake -DSONY_SDK_DIR=... 重新配置（见 HANDOFF.md 任务 6）\n");
     return 1;
 #endif
 }

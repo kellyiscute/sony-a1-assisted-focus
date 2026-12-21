@@ -45,9 +45,24 @@ Dec 21, 2026 · @Kelly（初版）；同日云端会话更新（启动包、检�
 
 观察：`headBias = 0.30` 对正面、竖向的动物能落在头部附近；对侧身的水牛、犀牛会落在背上（头在框的左右两端）。相机拿到点后会在主体上启动跟踪和动物眼部对焦，所以多数情况下应该没问题，实拍时留意。
 
-### 未完成
+### SonyCamera 草稿（未编译过真 SDK）
 
-- `SonyCamera`：`ICamera` 的真实实现。用户会把索尼 Camera Remote SDK（Linux ARMv8）上传给云端会话或直接放到手机上；**SDK 不得提交进本仓库**（许可协议限制，`.gitignore` 已排除 `sdk/`）。
+- `src/sony_camera.{hpp,cpp}`：按记忆写的 `ICamera` 实现，包括连接（优先 USB）、等待 `OnConnected`、断连后自动重连、`getLiveView`、`setAfPoint`（夹紧边缘后映射到 0..639 × 0..479，可选遥控触摸）、`halfPress`（S1）。**所有 SDK 名字、签名、取值都没核实**，逐处标了 `TODO(核实)`。
+- 云端只做过这些检查：用一个按记忆假设接口的替身头文件做 `-fsyntax-only`，以及 CMake 的 SDK 配置分支能走通。两者都只说明我们自己的 C++ 没写错，不说明 SDK 接口对。
+- `tools/lv_dump`（存几帧实时画面，打印尺寸和 fps）、`tools/af_poke`（对焦点依次移到中心和四角，每处停 3 秒）。
+- `CMakeLists.txt`：给了 `-DSONY_SDK_DIR=...` 就编 `sony_camera` 和上面两个工具，并让 `af_assist` 接上相机（定义 `HAVE_SONY_CAMERA`）；会把 `CrAdapter/` 复制到 build 目录。假设的 SDK 目录结构也标了 `TODO(核实)`。
+- `af_assist` 接相机后有一个临时开关：终端输入 `p` 回车切换暂停/恢复，`q` 回车退出。
+
+### 已收到的 SDK 文件
+
+用户只上传了 4 个 aarch64 适配库：`libCr_PTP_USB.so`、`libCr_PTP_IP.so`、`libssh2.so`、`libusb-1.0.so`。**还缺**主库 `libCr_Core.so`、头文件（`CameraRemote_SDK.h` 等）、RemoteCli 示例和文档。手机端要拿到完整 SDK 压缩包（官网入口：https://support.d-imaging.sony.co.jp/app/sdk/en/index.html ，当前 Ver. 2.02.00，列有 Linux 64bit ARMv8 和 ILCE-1）。**SDK 不得提交进本仓库**（许可协议限制，`.gitignore` 已排除 `sdk/`）。
+
+从这 4 个库能确认的：
+- 最低需要 GLIBC_2.17、GLIBCXX_3.4.21：Ubuntu 24.04 chroot 满足。
+- SDK 自带的 libusb 依赖 `libudev.so.1`：`04_chroot_deps.sh` 已加装 `libudev1`。
+- USB 适配层自己调 libusb，会 detach 内核驱动并 claim 接口。日志出现 `Failed to claim i/f` 或 `Failed to detach kernel` 时，说明设备被别的进程占用（多半是 `com.android.mtp`）。
+
+### 未完成
 - 手机上的 chroot 环境、ncnn 编译、真实相机测试：都还没做。
 
 ## 环境与约束
@@ -112,11 +127,11 @@ Dec 21, 2026 · @Kelly（初版）；同日云端会话更新（启动包、检�
 - [ ] 3\. 用户从索尼官网下载 Camera Remote SDK 的 Linux ARMv8 版（需要同意许可协议，只能由用户本人下载），解压进 chroot（例如 `/root/sdk/`，不要放进仓库）。
 - [ ] 4\. 编译并运行 SDK 自带的 RemoteCli 示例，确认能连接相机、能取实时画面、能遥控快门。
 - [ ] 5\. 读 SDK 文档，核实“待核实事项”一节的每一条，把结论写回本文档。
-- [ ] 6\. 实现 `SonyCamera`（`src/sony_camera.{hpp,cpp}`，`af_assist.cpp` 会通过 `__has_include` 自动接上；在 `CMakeLists.txt` 里按 `SONY_SDK_DIR` 加头文件和库）。先做 `getLiveView` 并把一帧存成文件给用户看，再做 `setAfPoint` 并让用户在相机屏幕上确认对焦点确实移动了。要能检测断连并自动重连。
+- [ ] 6\. 实现 `SonyCamera`。**草稿已写好**（见「SonyCamera 草稿」），先对照完整 SDK 把所有 `TODO(核实)` 改对，再 `cmake -DSONY_SDK_DIR=/root/sdk` 编译。然后用 `build/lv_dump` 存几帧给用户看，再用 `build/af_poke` 让用户在相机屏幕上确认对焦点确实移动、四角位置对得上。拔插 USB 线，确认能自动重连。
 - [x] 7\. 实现 `NcnnDetector`。云端已完成并离线测试（见上）。**手机上还需要**：`setup/05_build.sh` 编译后，用 `detect_jpeg` 对第 6 步存下的真实实时画面跑一次，确认框位置正确，记录手机上的耗时，试 `-t 2/4/6` 选线程数。
 - [ ] 8\. 接通主循环。打印每一环节的耗时（取帧、解码、推理、发指令；`NcnnDetector::lastTiming()` 已提供后三项中的前两项），确认整体帧率。
 - [ ] 9\. 实拍调参：对着动物或屏幕上的动物视频调 `Config` 里的阈值。
-- [ ] 10\. 加一个简单的开关方式（比如终端按键或音量键）让用户随时暂停外挂、恢复手动控制。`run()` 已支持 `paused` / `stop` 原子变量，只差输入方式。音量键可从 `/dev/input/event*` 读（chroot 里 `/dev` 已挂载）。
+- [ ] 10\. 加一个简单的开关方式（比如终端按键或音量键）让用户随时暂停外挂、恢复手动控制。已有临时版：终端输入 `p` 回车切换暂停。还没做“一键”方式。音量键可从 `/dev/input/event*` 读（chroot 里 `/dev` 已挂载）。
 - [ ] 11\. 可选：检测到动作时自动触发连拍。
 
 ## 待核实事项
@@ -124,9 +139,12 @@ Dec 21, 2026 · @Kelly（初版）；同日云端会话更新（启动包、检�
 以下内容都是凭记忆写的，没有联网或对照文档核实过，一律以 SDK 自带文档和 RemoteCli 示例源码为准。
 
 - SDK 是否提供 Linux ARMv8 版，以及当前版本是否支持 ILCE-1。
-- SDK 的 Linux 版依赖哪些库（libusb、glibc 版本等），chroot 的发行版版本是否满足。
+- ~~SDK 的 Linux 版依赖哪些库（libusb、glibc 版本等），chroot 的发行版版本是否满足。~~ 已确认（适配层）：需要 GLIBC ≥ 2.17，以及 libudev1；Ubuntu 24.04 满足。`libCr_Core.so` 到手后再查一次 `readelf -V`。
 - 连接流程的函数名：`SCRSDK::Init`、`EnumCameraObjects`、`Connect`。
 - 取实时画面的函数名：`GetLiveViewImageInfo`、`GetLiveViewImage`，以及实际的分辨率和帧率。
+- 优先设定：是否要先把 `CrDeviceProperty_PriorityKeySettings` 设成 `CrPriorityKey_PCRemote`，SDK 才能改属性（草稿里连接后会设）。
+- 没有新帧时 `GetLiveViewImage` 返回什么（记得是 `CrWarning_Frame_NotUpdate`），实时画面数据前面有没有额外头部。
+- SDK 目录结构：头文件、`libCr_Core.so`、`CrAdapter/` 的位置（`CMakeLists.txt` 按 `app/CRSDK`、`external/crsdk` 假设）。
 - 设置对焦点的属性：`CrDeviceProperty_AF_Area_Position`，值是否为 `(x << 16) | y`，坐标范围是否为 x 0 到 639、y 0 到 479，边缘是否有不可用区域。
 - 设置对焦区域模式的属性：`CrDeviceProperty_FocusArea`，以及“跟踪：定点”对应的取值。
 - A1 是否支持遥控触摸操作（Remote Touch Operation）和通过 SDK 开启跟踪，对应的属性或指令名是什么。如果支持，它可能比反复移动对焦点更好。
