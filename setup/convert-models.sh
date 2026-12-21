@@ -15,6 +15,8 @@ fetch yolov8n-oiv7.pt https://github.com/ultralytics/assets/releases/download/v8
     3851dfbf39ed2a076b1f39215cc22dba64eb5646f282bf964703785b0bed6a41
 fetch MDV6-yolov10-c.pt https://zenodo.org/api/records/15398270/files/MDV6-yolov10-c.pt/content \
     21ee78a2d4887128e2a4920937d3295b493f44d788d13e1a635378c16dd74ef7
+fetch yolo11s.pt https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11s.pt \
+    85a76fe86dd8afe384648546b56a7a78580c7cb7b404fc595f97969322d502d5
 python="$(readlink -f "$MODEL_VENV/bin/python")"
 bwrap --unshare-all --die-with-parent --new-session --clearenv \
     --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind /lib64 /lib64 --symlink usr/bin /bin \
@@ -24,7 +26,7 @@ bwrap --unshare-all --die-with-parent --new-session --clearenv \
     --setenv PATH /python/bin:/usr/bin --setenv HOME /tmp --setenv PYTHONDONTWRITEBYTECODE 1 \
     --setenv PYTHONPATH /venv/lib/python3.11/site-packages --setenv OMP_NUM_THREADS 2 \
     /python/bin/python3.11 /convert.py
-for model in oiv7 mdv6; do
+for model in oiv7 mdv6 yolo11s; do
     cp "$cache/${model}_416.ncnn."{param,bin} models/
 done
 (cd models && sha256sum -c ../setup/models.sha256)

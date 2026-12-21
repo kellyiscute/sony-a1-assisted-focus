@@ -12,6 +12,7 @@ import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.RectF;
 import android.hardware.usb.UsbManager;
+import android.text.InputType;
 import android.os.*;
 import android.view.*;
 import android.widget.*;
@@ -43,6 +44,10 @@ public final class MainActivity extends Activity {
     private Drawable buttonBackground;
     private Bar progressBar;
     private Finder finder;
+    private LinearLayout networkBox;
+    private EditText cameraIp, cameraUser, cameraPassword;
+    private TextView pinned;
+    private Button forget;
     private Session session;
     private IRoot service;
     private Shizuku.UserServiceArgs args;
@@ -105,6 +110,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onPause() {
         foreground = false;
+        saveLink();
         if (session != null) session.stop("离开取景，已停止辅助");
         super.onPause();
     }
@@ -209,13 +215,22 @@ public final class MainActivity extends Activity {
             if (Gpu.state() == Gpu.State.FAILED || Gpu.state() == Gpu.State.CANCELLED) Gpu.select(this, selected);
             return;
         }
-        UsbManager usb = getSystemService(UsbManager.class);
-        boolean sony = usb != null && usb.getDeviceList().values().stream()
-                .anyMatch(device -> device.getVendorId() == 0x054c);
-        status((sony ? "已发现 Sony USB" : "系统未报告 Sony USB") + " · 正在尝试 SDK 连接");
-        try { session = new Session(this, useGpu); }
+        saveLink();
+        CameraLink link = CameraLink.load(this);
+        String problem = link.problem();
+        if (problem != null) { status(problem); return; }
+        if (link.network) {
+            status("Wi-Fi · PTP-IP · " + (link.ip.isEmpty() ? "正在搜索 ILCE-1" : "正在连接 " + link.ip) +
+                    " · 首次连接可能需在机身上确认");
+        } else {
+            UsbManager usb = getSystemService(UsbManager.class);
+            boolean sony = usb != null && usb.getDeviceList().values().stream()
+                    .anyMatch(device -> device.getVendorId() == 0x054c);
+            status((sony ? "已发现 Sony USB" : "系统未报告 Sony USB") + " · 正在尝试 SDK 连接");
+        }
+        try { session = new Session(this, useGpu, link); }
         catch (IOException e) { status("无法创建本地通信通道"); return; }
-        title.setText((useGpu ? "GPU · Vulkan" : "CPU") + "   /   " + selected.title);
+        title.setText((useGpu ? "GPU · Vulkan" : "CPU") + (link.network ? " · Wi-Fi" : "") + "   /   " + selected.title);
         setup.setVisibility(View.GONE);
         finder.setVisibility(View.VISIBLE);
         finder.setKeepScreenOn(true);
@@ -287,11 +302,47 @@ public final class MainActivity extends Activity {
                 gpu == Gpu.State.CANCELLED ? "GPU 准备已取消 · 可点「重新准备 GPU」或切回 CPU" :
                 Gpu.describe() + "\n可随时取消，或切回 CPU");
         guide.setText(installed ?
-                "USB 数据线直连 · PC 遥控模式\nAF-C · 跟踪：定点 · 动物眼部识别\n\n默认仅取景。切到后台或锁屏即断开。" :
+                (CameraLink.prefs(this).getBoolean("network", false) ? "Wi-Fi · PTP-IP · PC 遥控模式" : "USB 数据线直连 · PC 遥控模式") +
+                "\nAF-C · 跟踪：定点 · 动物眼部识别\n\n默认仅取景。切到后台或锁屏即断开。" :
                 "请先授权 Sui 或 root 模式 Shizuku。\n\n首次安装或升级后，请选择本人获授权的 Sony SDK 目录 linux_arm_v8，包含 CrAdapter。无需联网，旧环境保留。");
     }
 
     void status(String text) { status.setText(text); }
+    void fingerprint(String print) {
+        android.content.SharedPreferences prefs = CameraLink.prefs(this);
+        if (!prefs.getString("fingerprint", "").isEmpty()) return;
+        prefs.edit().putString("fingerprint", print).apply();
+        showPin();
+        status("已记住相机 SSH 指纹 " + CameraLink.shortPrint(print) + " · 请与机身显示核对");
+    }
+
+    private void saveLink() {
+        if (cameraIp == null) return;
+        CameraLink.prefs(this).edit().putString("ip", cameraIp.getText().toString().trim())
+                .putString("user", cameraUser.getText().toString())
+                .putString("password", cameraPassword.getText().toString()).apply();
+    }
+
+    private void showPin() {
+        String print = CameraLink.prefs(this).getString("fingerprint", "");
+        pinned.setText(print.isEmpty() ? "首次 Wi-Fi 连接成功后记住相机 SSH 指纹（仅开启访问认证时）" :
+                "已记住相机 SSH 指纹 " + CameraLink.shortPrint(print) + " · 指纹变化会拒绝连接");
+        forget.setVisibility(print.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    private EditText field(String hint, int type, String value) {
+        EditText edit = new EditText(this);
+        edit.setHint(hint);
+        edit.setSingleLine(true);
+        edit.setInputType(type);
+        edit.setTextSize(15);
+        edit.setTextColor(0xfff2f6f7);
+        edit.setHintTextColor(0xff7d8e94);
+        edit.setBackgroundTintList(android.content.res.ColorStateList.valueOf(AMBER));
+        edit.setText(value);
+        networkBox.addView(edit, new LinearLayout.LayoutParams(-1, -2));
+        return edit;
+    }
     void mode(boolean active, boolean enabled) {
         primary.setEnabled(enabled);
         primary.setText(active ? "暂停辅助" : "开始辅助");
@@ -365,6 +416,54 @@ public final class MainActivity extends Activity {
         options.addView(backends);
         inference = label(14, 0xffd1dbdf);
         options.addView(inference);
+        TextView linkHeading = label(16, AMBER);
+        linkHeading.setText("相机连接 · 自动记住选择");
+        options.addView(linkHeading);
+        RadioGroup links = new RadioGroup(this);
+        links.setOrientation(LinearLayout.HORIZONTAL);
+        boolean network = CameraLink.prefs(this).getBoolean("network", false);
+        for (boolean wifi : new boolean[]{false, true}) {
+            RadioButton button = new RadioButton(this);
+            button.setId(View.generateViewId());
+            button.setTag(wifi);
+            button.setText(wifi ? "Wi-Fi · PTP-IP" : "USB · 默认");
+            button.setButtonTintList(android.content.res.ColorStateList.valueOf(AMBER));
+            links.addView(button, new RadioGroup.LayoutParams(0, dp(48), 1));
+            if (wifi == network) links.check(button.getId());
+        }
+        options.addView(links);
+        networkBox = new LinearLayout(this);
+        networkBox.setOrientation(LinearLayout.VERTICAL);
+        CameraLink saved = CameraLink.load(this);
+        cameraIp = field("相机 IP（留空则自动搜索）", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, saved.ip);
+        cameraUser = field("访问认证用户名（未开启则留空）",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, saved.user);
+        cameraPassword = field("访问认证密码", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                saved.password);
+        pinned = label(13, 0xffacbec4);
+        networkBox.addView(pinned);
+        forget = new Button(this);
+        forget.setText("清除记住的相机指纹");
+        forget.setOnClickListener(v -> {
+            CameraLink.prefs(this).edit().remove("fingerprint").apply();
+            showPin();
+            status("已清除相机指纹 · 下次连接会重新记住");
+        });
+        networkBox.addView(forget, new LinearLayout.LayoutParams(-2, dp(48)));
+        TextView networkHint = label(13, 0xffacbec4);
+        networkHint.setText("推荐：手机开热点，机身「PC 遥控功能」开启，连接方式选「Wi-Fi 接入点」连到手机热点，" +
+                "再把机身网络信息里的 IP 填到上面；热点下自动搜索可能找不到。开启访问认证时，用户名和密码见机身「访问认证信息」。" +
+                "实时取景帧率通常低于 USB。");
+        networkBox.addView(networkHint);
+        networkBox.setVisibility(network ? View.VISIBLE : View.GONE);
+        showPin();
+        links.setOnCheckedChangeListener((group, id) -> {
+            boolean wifi = (boolean) group.findViewById(id).getTag();
+            CameraLink.prefs(this).edit().putBoolean("network", wifi).apply();
+            networkBox.setVisibility(wifi ? View.VISIBLE : View.GONE);
+            idle();
+        });
+        options.addView(networkBox);
         TextView heading = label(16, AMBER);
         heading.setText("离线识别模型 · 停止并断开后可切换");
         options.addView(heading);

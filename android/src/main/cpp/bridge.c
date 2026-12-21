@@ -4,8 +4,10 @@
 #include <jni.h>
 #include <linux/capability.h>
 #include <poll.h>
+#include <stdlib.h>
 #include <sched.h>
 #include <signal.h>
+#include <string.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
@@ -18,7 +20,10 @@ static void readonly_bind(const char *source, const char *target, int error) {
         _exit(error);
 }
 
-static void launch(const char *root, int control, int preview, const char *model, int gpu, pid_t parent) {
+#define LINKS 5
+
+static void launch(const char *root, int control, int preview, const char *model, int gpu,
+                   char *const *link, pid_t parent) {
     if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent) _exit(30);
     int check = control < 0;
     int nullfd = open("/dev/null", O_RDWR);
@@ -46,26 +51,50 @@ static void launch(const char *root, int control, int preview, const char *model
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) _exit(39);
     char *args[] = {"af_assist", check ? "--self-test" : gpu >= 0 ? "--mobile-gpu" : "--mobile",
                     (char *)model, NULL};
-    char *env[] = {"LD_LIBRARY_PATH=/opt/af:/opt/af/CrAdapter:/lib",
-                   "HOME=/tmp", "TMPDIR=/tmp", "LANG=C", NULL};
+    char *env[4 + LINKS + 1] = {"LD_LIBRARY_PATH=/opt/af:/opt/af/CrAdapter:/lib",
+                               "HOME=/tmp", "TMPDIR=/tmp", "LANG=C"};
+    for (int i = 0; i < LINKS && link[i]; i++) env[4 + i] = link[i];
     execve("/opt/af/af_assist", args, env);
     _exit(errno == EACCES ? 40 : 41);
 }
 
 JNIEXPORT jint JNICALL Java_app_alphafocus_RootService_enter(
-        JNIEnv *env, jclass cls, jstring dir, jint control, jint preview, jstring model, jint gpu) {
+        JNIEnv *env, jclass cls, jstring dir, jint control, jint preview, jstring model, jint gpu,
+        jobjectArray links) {
     (void)cls;
     if (getuid() || geteuid()) return 30;
+    char *link[LINKS + 1] = {0};
+    jsize count = links ? (*env)->GetArrayLength(env, links) : 0;
+    if (count > LINKS) return 30;
+    for (jsize i = 0; i < count; i++) {
+        jstring item = (jstring)(*env)->GetObjectArrayElement(env, links, i);
+        const char *text = item ? (*env)->GetStringUTFChars(env, item, NULL) : NULL;
+        if (text && !strncmp(text, "AF_", 3) && strchr(text, '=') && strlen(text) < 4096) link[i] = strdup(text);
+        if (text) (*env)->ReleaseStringUTFChars(env, item, text);
+        if (item) (*env)->DeleteLocalRef(env, item);
+        if (!link[i]) {
+            for (jsize j = 0; j < i; j++) free(link[j]);
+            return 30;
+        }
+    }
     const char *path = (*env)->GetStringUTFChars(env, dir, NULL);
-    if (!path) return 30;
+    if (!path) {
+        for (jsize i = 0; i < count; i++) free(link[i]);
+        return 30;
+    }
     const char *id = (*env)->GetStringUTFChars(env, model, NULL);
     if (!id) {
         (*env)->ReleaseStringUTFChars(env, dir, path);
+        for (jsize i = 0; i < count; i++) free(link[i]);
         return 30;
     }
     pid_t parent = getpid();
     pid_t pid = fork();
-    if (!pid) launch(path, control, preview, id, gpu, parent);
+    if (!pid) launch(path, control, preview, id, gpu, link, parent);
+    for (jsize i = 0; i < count; i++) {
+        memset(link[i], 0, strlen(link[i]));
+        free(link[i]);
+    }
     (*env)->ReleaseStringUTFChars(env, model, id);
     (*env)->ReleaseStringUTFChars(env, dir, path);
     if (pid < 0) return 30;

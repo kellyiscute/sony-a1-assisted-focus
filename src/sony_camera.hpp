@@ -14,18 +14,25 @@ struct SonyCameraOptions {
     int   reconnectMs  = 2000;   // 断连后每隔多久尝试重连
     bool  verbose      = true;
     bool  singleSession = false;
+    bool  network      = false;  // true：PTP-IP（Wi-Fi / 有线 LAN），先自动搜索，再按 ip 直连
+    std::string ip, user, password, pinnedFingerprint;
+    int   pairingWaitMs = 30000;   // 网络首次连接可能要在机身上确认配对
 };
+
+enum class ConnectFailure { None, NotFound, Fingerprint, NeedCredentials, Auth, Other };
 
 class SonyCamera : public ICamera {
 public:
     explicit SonyCamera(const SonyCameraOptions& o = {});
     ~SonyCamera() override;
 
-    bool connect();                       // 初始化 SDK，找到第一台索尼相机并连接（USB）
+    bool connect();                       // 初始化 SDK，找到第一台索尼相机并连接（USB 或 PTP-IP）
     void disconnect();
     bool connected() const;
     bool available() const override { return connected(); }
     std::string model() const;
+    ConnectFailure failure() const;
+    std::string fingerprint() const;      // 本次网络连接看到的 SSH 指纹（十六进制），USB 或未开认证时为空
 
     bool getLiveView(Frame& out) override;          // 失败或没有新帧时返回 false；断连时内部自动重连
     bool setAfPoint(float nx, float ny) override;   // 归一化坐标 -> 相机对焦点
