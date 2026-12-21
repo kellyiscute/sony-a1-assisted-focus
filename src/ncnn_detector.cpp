@@ -2,6 +2,10 @@
 #include "ncnn_detector.hpp"
 
 #include <net.h>          // ncnn
+#if NCNN_VULKAN
+#include <gpu.h>
+#include <layer.h>
+#endif
 #include <turbojpeg.h>
 
 #include <chrono>
@@ -33,7 +37,16 @@ bool DetectorOptions::select(const std::string& id) {
 
 NcnnDetector::NcnnDetector(const DetectorOptions& o) : impl(new Impl), opt(o) {
     impl->net.opt.num_threads = opt.threads;
-    impl->net.opt.use_vulkan_compute = false;   // chroot 里不折腾 GPU
+    if (opt.vulkan) {
+#if NCNN_VULKAN
+        if (ncnn::create_gpu_instance() != 0 || ncnn::get_gpu_count() < 1 ||
+            ncnn::get_default_gpu_index() < 0 || ncnn::get_gpu_info().type() > 1) return;
+        impl->net.set_vulkan_device(ncnn::get_default_gpu_index());
+#else
+        return;
+#endif
+    }
+    impl->net.opt.use_vulkan_compute = opt.vulkan;
     impl->net.opt.lightmode = true;
     // ARM 上 ncnn 默认开 fp16 存储/计算（use_fp16_* 默认为 true），无需手动设置
     if (opt.prefix.empty()) {
@@ -48,6 +61,18 @@ NcnnDetector::NcnnDetector(const DetectorOptions& o) : impl(new Impl), opt(o) {
         std::fprintf(stderr, "NcnnDetector: 读取模型失败 %s\n", opt.prefix.c_str());
         return;
     }
+#if NCNN_VULKAN
+    if (opt.vulkan) {
+        if (!impl->net.opt.use_vulkan_compute || !impl->net.vulkan_device()) return;
+        int convolutions = 0;
+        for (auto* layer : impl->net.layers()) {
+            if (layer->type.find("Convolution") != 0) continue;
+            if (!layer->support_vulkan) return;
+            ++convolutions;
+        }
+        if (!convolutions) return;
+    }
+#endif
     impl->tj = tjInitDecompress();
     impl->loaded = impl->tj != nullptr;
 }

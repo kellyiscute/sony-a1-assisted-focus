@@ -85,7 +85,8 @@ static bool selfTest(NcnnDetector& det) {
 
 int main(int argc, char** argv) {
     DetectorOptions dopt;
-    const bool mobile = argc >= 2 && std::string(argv[1]) == "--mobile";
+    const bool gpu = argc >= 2 && std::string(argv[1]) == "--mobile-gpu";
+    const bool mobile = gpu || (argc >= 2 && std::string(argv[1]) == "--mobile");
     const bool check = argc >= 2 && std::string(argv[1]) == "--self-test";
     if (mobile || check) {
         if (argc > 3 || (argc == 3 && !dopt.select(argv[2]))) return 1;
@@ -95,19 +96,25 @@ int main(int argc, char** argv) {
         else if (a == "-m" && i + 1 < argc) dopt.prefix = argv[++i];
         else return 1;
     }
-    NcnnDetector det(dopt);
-    if (!det.ok()) return 1;
 #ifdef HAVE_SONY_CAMERA
-    if (check) return selfTest(det) ? 0 : 20;
     if (mobile) {
+        std::unique_ptr<NcnnDetector> local;
+        if (!gpu) {
+            local = std::make_unique<NcnnDetector>(dopt);
+            if (!local->ok()) return 1;
+        }
         char usb = probeUsb();
         if (send(3, &usb, 1, MSG_DONTWAIT | MSG_NOSIGNAL) != 1) return 1;
         SonyCameraOptions options;
         options.singleSession = true;
         SonyCamera camera(options);
         if (!camera.connect()) return 21;
-        return runMobile(camera, det, det.lastTiming(), 3, 4);
+        if (gpu) return runMobileGpu(camera, dopt.model, 3, 4, 5);
+        return runMobile(camera, *local, local->lastTiming(), 3, 4);
     }
+    NcnnDetector det(dopt);
+    if (!det.ok()) return 1;
+    if (check) return selfTest(det) ? 0 : 20;
     SonyCamera cam;
     if (!cam.connect()) { std::fprintf(stderr, "连接相机失败\n"); return 1; }
     Config cfg;

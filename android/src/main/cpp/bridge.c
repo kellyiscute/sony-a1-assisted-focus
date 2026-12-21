@@ -18,18 +18,20 @@ static void readonly_bind(const char *source, const char *target, int error) {
         _exit(error);
 }
 
-static void launch(const char *root, int control, int preview, const char *model, pid_t parent) {
+static void launch(const char *root, int control, int preview, const char *model, int gpu, pid_t parent) {
     if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent) _exit(30);
     int check = control < 0;
     int nullfd = open("/dev/null", O_RDWR);
     int a = fcntl(check ? nullfd : control, F_DUPFD_CLOEXEC, 10);
     int b = fcntl(check ? nullfd : preview, F_DUPFD_CLOEXEC, 10);
+    int c = gpu < 0 ? -1 : fcntl(gpu, F_DUPFD_CLOEXEC, 10);
     int sink = fcntl(nullfd, F_DUPFD_CLOEXEC, 10);
-    if (a < 0 || b < 0 || sink < 0) _exit(31);
+    if (a < 0 || b < 0 || sink < 0 || (gpu >= 0 && c < 0)) _exit(31);
     for (int fd = 0; fd <= 4; fd++) {
         if (syscall(SYS_dup3, fd == 3 ? a : fd == 4 ? b : sink, fd, 0) < 0) _exit(31);
     }
-    if (syscall(SYS_close_range, 5, ~0U, 0)) _exit(31);
+    if (c >= 0 && syscall(SYS_dup3, c, 5, 0) < 0) _exit(31);
+    if (syscall(SYS_close_range, c >= 0 ? 6 : 5, ~0U, 0)) _exit(31);
     if (unshare(CLONE_NEWNS) || mount(NULL, "/", NULL, MS_PRIVATE | MS_REC, NULL)) _exit(32);
     if (chdir(root)) _exit(33);
     readonly_bind("/proc", "proc", 34);
@@ -42,7 +44,8 @@ static void launch(const char *root, int control, int preview, const char *model
         if (cap != CAP_DAC_OVERRIDE && prctl(PR_CAPBSET_DROP, cap, 0, 0, 0)) _exit(39);
     }
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) _exit(39);
-    char *args[] = {"af_assist", check ? "--self-test" : "--mobile", (char *)model, NULL};
+    char *args[] = {"af_assist", check ? "--self-test" : gpu >= 0 ? "--mobile-gpu" : "--mobile",
+                    (char *)model, NULL};
     char *env[] = {"LD_LIBRARY_PATH=/opt/af:/opt/af/CrAdapter:/lib",
                    "HOME=/tmp", "TMPDIR=/tmp", "LANG=C", NULL};
     execve("/opt/af/af_assist", args, env);
@@ -50,7 +53,7 @@ static void launch(const char *root, int control, int preview, const char *model
 }
 
 JNIEXPORT jint JNICALL Java_app_alphafocus_RootService_enter(
-        JNIEnv *env, jclass cls, jstring dir, jint control, jint preview, jstring model) {
+        JNIEnv *env, jclass cls, jstring dir, jint control, jint preview, jstring model, jint gpu) {
     (void)cls;
     if (getuid() || geteuid()) return 30;
     const char *path = (*env)->GetStringUTFChars(env, dir, NULL);
@@ -62,7 +65,7 @@ JNIEXPORT jint JNICALL Java_app_alphafocus_RootService_enter(
     }
     pid_t parent = getpid();
     pid_t pid = fork();
-    if (!pid) launch(path, control, preview, id, parent);
+    if (!pid) launch(path, control, preview, id, gpu, parent);
     (*env)->ReleaseStringUTFChars(env, model, id);
     (*env)->ReleaseStringUTFChars(env, dir, path);
     if (pid < 0) return 30;

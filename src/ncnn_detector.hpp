@@ -8,6 +8,7 @@
 struct DetectorOptions {
     Model model = Model::Yolo11;
     std::string prefix;
+    bool vulkan = false;
     bool select(const std::string& id);
     int   inputSize   = 416;    // 必须与导出模型一致（导出的 yolo11n 里有写死形状的 Reshape）
     int   threads     = 4;      // 骁龙 8 Elite Gen 5：先试 4，再试 2/6 比较耗时和发热

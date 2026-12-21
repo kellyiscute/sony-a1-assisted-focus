@@ -27,7 +27,7 @@ public final class RootService extends IRoot.Stub {
         owner = context.getApplicationInfo().uid;
     }
 
-    private static native int enter(String dir, int control, int preview, String model);
+    private static native int enter(String dir, int control, int preview, String model, int gpu);
 
     private void authorize() {
         if (Process.myUid() != 0 || Binder.getCallingUid() != owner)
@@ -106,7 +106,7 @@ public final class RootService extends IRoot.Stub {
                     for (String path : new String[]{"dev/null","dev/urandom"})
                         Files.createFile(new File(STAGE, path).toPath());
                     for (WildlifeModel model : WildlifeModel.values()) {
-                        int code = enter(STAGE.getPath(), -1, -1, model.id);
+                        int code = enter(STAGE.getPath(), -1, -1, model.id, -1);
                         if (code != 0) return model.title + " · " + reason(code);
                     }
                     Os.rename(STAGE.getPath(), ROOT.getPath());
@@ -124,19 +124,22 @@ public final class RootService extends IRoot.Stub {
         try { if (p != null) p.close(); } catch (IOException ignored) {}
     }
 
-    @Override public String run(ParcelFileDescriptor control, ParcelFileDescriptor preview, String model) {
+    @Override public String run(ParcelFileDescriptor control, ParcelFileDescriptor preview, String model,
+                                ParcelFileDescriptor gpu) {
         try {
             return exclusive(() -> {
                 if (WildlifeModel.find(model) == null) return "未知模型，请重新选择";
                 privateDir(ROOT);
                 for (Entry entry : Payload.RUNTIME) entry.check(ROOT);
                 for (Entry entry : Payload.SDK) entry.check(new File(ROOT, "opt/af"));
-                int code = enter(ROOT.getPath(), control.getFd(), preview.getFd(), model);
+                int code = enter(ROOT.getPath(), control.getFd(), preview.getFd(), model,
+                        gpu == null ? -1 : gpu.getFd());
                 return code == 0 ? "已停止并断开" : reason(code);
             });
         } finally {
             close(control);
             close(preview);
+            close(gpu);
         }
     }
 
@@ -146,6 +149,7 @@ public final class RootService extends IRoot.Stub {
             case 1: case 20: step = "模型、JPEG 或 USB 适配器自检失败"; break;
             case 2: step = "取景中断，请检查 USB 和机身实时取景后重新连接"; break;
             case 21: step = "SDK 未连上 USB ILCE-1：检查 PC 遥控、线材及占用"; break;
+            case 22: step = "GPU 超时或推理失败，已断开 · 可改用 CPU"; break;
             case 32: step = "无法创建私有挂载命名空间"; break;
             case 34: case 35: case 36: step = "无法挂载 proc、sys 或设备节点"; break;
             case 37: step = "无法挂载 /dev/bus/usb，请检查 OTG 和访问权限"; break;

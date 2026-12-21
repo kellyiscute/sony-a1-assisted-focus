@@ -10,6 +10,7 @@ final class Session {
     private final MainActivity ui;
     private final ParcelFileDescriptor[] control = ParcelFileDescriptor.createSocketPair();
     private final ParcelFileDescriptor[] preview;
+    private final ParcelFileDescriptor[] gpu;
     private final AtomicReference<Finder.Frame> latest = new AtomicReference<>();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final long started = SystemClock.uptimeMillis();
@@ -17,17 +18,22 @@ final class Session {
     private boolean active, waiting, stopped;
     private String stopMessage;
 
-    Session(MainActivity ui) throws IOException {
+    Session(MainActivity ui, boolean useGpu) throws IOException {
         this.ui = ui;
+        ParcelFileDescriptor[] sockets = null;
         try {
-            preview = ParcelFileDescriptor.createSocketPair();
+            sockets = ParcelFileDescriptor.createSocketPair();
+            gpu = useGpu ? ParcelFileDescriptor.createSocketPair() : null;
+            preview = sockets;
         } catch (IOException e) {
             for (ParcelFileDescriptor fd : control) RootService.close(fd);
+            if (sockets != null) for (ParcelFileDescriptor fd : sockets) RootService.close(fd);
             throw e;
         }
     }
 
     void start(IRoot service, WildlifeModel model) {
+        if (gpu != null) Gpu.attach(gpu[0]);
         new Thread(() -> {
             try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(control[0])) {
                 int c;
@@ -49,12 +55,13 @@ final class Session {
         new Thread(() -> {
             String result;
             try {
-                result = service.run(control[1], preview[1], model.id);
+                result = service.run(control[1], preview[1], model.id, gpu == null ? null : gpu[1]);
             } catch (Exception e) {
                 result = "Shizuku 服务中断，请检查机身";
             } finally {
                 RootService.close(control[1]);
                 RootService.close(preview[1]);
+                if (gpu != null) RootService.close(gpu[1]);
             }
             String message = result;
             main.post(() -> {
@@ -79,7 +86,7 @@ final class Session {
             if (lastFrame != 0) {
                 ui.mode(active, true);
                 ui.status(code == 'F' ? "AF 写入失败 · 已暂停，请检查机身模式" :
-                        active ? "辅助中 · 黄框和十字仅为建议" :
+                        active ? (gpu == null ? "CPU" : "GPU · Vulkan") + " 辅助中 · 黄框和十字仅为建议" :
                         wasActive ? "已暂停发令 · 可停止断开" : "仅取景 · 等待新鲜画面");
             }
         }

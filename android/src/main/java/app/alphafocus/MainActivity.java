@@ -17,10 +17,12 @@ import rikka.sui.Sui;
 public final class MainActivity extends Activity {
     private static final int SDK = 10, PERMISSION = 11;
     private static final int AMBER = 0xffffbe51;
-    private TextView status, metrics, title, guide;
+    private TextView status, metrics, title, guide, inference;
     private ScrollView setup;
     private RadioGroup models;
     private WildlifeModel selected;
+    private boolean useGpu;
+    private final Runnable gpuChanged = this::idle;
     private Button primary, stop;
     private Finder finder;
     private Session session;
@@ -53,7 +55,10 @@ public final class MainActivity extends Activity {
         permissionRequested = saved != null && saved.getBoolean("permissionRequested");
         selected = WildlifeModel.find(getPreferences(MODE_PRIVATE).getString("model", ""));
         if (selected == null) selected = WildlifeModel.YOLO11;
+        useGpu = getPreferences(MODE_PRIVATE).getBoolean("gpu", false);
         layout();
+        Gpu.observe(gpuChanged);
+        Gpu.select(this, useGpu ? selected : null);
         args = new Shizuku.UserServiceArgs(new ComponentName(this, RootService.class))
                 .daemon(false).processNameSuffix("camera").debuggable(false)
                 .version(Payload.VERSION.hashCode() & 0x7fffffff);
@@ -86,6 +91,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        Gpu.remove(gpuChanged);
         Shizuku.removeBinderReceivedListener(received);
         Shizuku.removeBinderDeadListener(died);
         Shizuku.removeRequestPermissionResultListener(permission);
@@ -180,13 +186,14 @@ public final class MainActivity extends Activity {
                     .putExtra(Intent.EXTRA_LOCAL_ONLY, true), SDK);
             return;
         }
+        if (useGpu && Gpu.state() != Gpu.State.READY) return;
         UsbManager usb = getSystemService(UsbManager.class);
         boolean sony = usb != null && usb.getDeviceList().values().stream()
                 .anyMatch(device -> device.getVendorId() == 0x054c);
         status((sony ? "已发现 Sony USB" : "系统未报告 Sony USB") + " · 正在尝试 SDK 连接");
-        try { session = new Session(this); }
+        try { session = new Session(this, useGpu); }
         catch (IOException e) { status("无法创建本地通信通道"); return; }
-        title.setText("α1   /   " + selected.title);
+        title.setText((useGpu ? "GPU · Vulkan" : "CPU") + "   /   " + selected.title);
         setup.setVisibility(View.GONE);
         finder.setVisibility(View.VISIBLE);
         finder.setKeepScreenOn(true);
@@ -231,9 +238,16 @@ public final class MainActivity extends Activity {
         for (int i = 0; i < models.getChildCount(); i++) models.getChildAt(i).setEnabled(!busy);
         finder.setVisibility(View.GONE);
         stop.setVisibility(View.GONE);
-        primary.setEnabled(!busy);
+        boolean blocked = installed && useGpu && Gpu.state() != Gpu.State.READY;
+        primary.setEnabled(!busy && !blocked);
         primary.setText(busy ? "处理中…" : service == null ? "连接 " + provider() :
+                blocked ? (Gpu.state() == Gpu.State.FAILED ? "GPU 不可用 · 请切换 CPU" : "等待 GPU 就绪…") :
                 installed ? "连接相机 · 仅取景" : "选择 linux_arm_v8 文件夹");
+        inference.setText(!useGpu ? "CPU · 连接时加载，沿用 Ubuntu 推理" :
+                Gpu.state() == Gpu.State.READY ? "GPU 已就绪 · Vulkan 已预热；JPEG 解码和前后处理仍用 CPU" :
+                Gpu.state() == Gpu.State.SESSION ? "等待上次 GPU 会话结束，可切回 CPU" :
+                Gpu.state() == Gpu.State.FAILED ? "GPU 加载或推理失败 · 请选择 CPU，或切回 GPU 重试" :
+                "GPU 准备中 · 正在加载并预热，可能需要几十秒，可切回 CPU");
         guide.setText(installed ?
                 "USB 数据线直连 · PC 遥控模式\nAF-C · 跟踪：定点 · 动物眼部识别\n\n默认仅取景。切到后台或锁屏即断开。" :
                 "请先授权 Sui 或 root 模式 Shizuku。\n\n首次安装或升级后，请选择本人获授权的 Sony SDK 目录 linux_arm_v8，包含 CrAdapter。无需联网，旧环境保留。");
@@ -291,6 +305,28 @@ public final class MainActivity extends Activity {
         setup = new ScrollView(this);
         LinearLayout options = new LinearLayout(this);
         options.setOrientation(LinearLayout.VERTICAL);
+        TextView compute = label(16, AMBER);
+        compute.setText("推理设备 · 自动记住选择");
+        options.addView(compute);
+        RadioGroup backends = new RadioGroup(this);
+        backends.setOrientation(LinearLayout.HORIZONTAL);
+        for (boolean gpu : new boolean[]{false, true}) {
+            RadioButton button = new RadioButton(this);
+            button.setId(View.generateViewId());
+            button.setTag(gpu);
+            button.setText(gpu ? "GPU · Vulkan" : "CPU · 默认");
+            button.setButtonTintList(android.content.res.ColorStateList.valueOf(AMBER));
+            backends.addView(button, new RadioGroup.LayoutParams(0, dp(48), 1));
+            if (gpu == useGpu) backends.check(button.getId());
+        }
+        backends.setOnCheckedChangeListener((group, id) -> {
+            useGpu = (boolean) group.findViewById(id).getTag();
+            getPreferences(MODE_PRIVATE).edit().putBoolean("gpu", useGpu).apply();
+            Gpu.select(this, useGpu ? selected : null);
+        });
+        options.addView(backends);
+        inference = label(14, 0xffd1dbdf);
+        options.addView(inference);
         TextView heading = label(16, AMBER);
         heading.setText("离线识别模型 · 停止并断开后可切换");
         options.addView(heading);
@@ -309,6 +345,7 @@ public final class MainActivity extends Activity {
         models.setOnCheckedChangeListener((group, id) -> {
             selected = (WildlifeModel) group.findViewById(id).getTag();
             getPreferences(MODE_PRIVATE).edit().putString("model", selected.id).apply();
+            if (useGpu) Gpu.select(this, selected);
         });
         options.addView(models);
         TextView hint = label(14, 0xffacbec4);

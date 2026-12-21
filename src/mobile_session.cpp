@@ -1,9 +1,11 @@
 #include "mobile_session.hpp"
+#include "gpu_channel.hpp"
 
 #include <arpa/inet.h>
 #include <array>
 #include <condition_variable>
 #include <mutex>
+#include <poll.h>
 #include <sys/socket.h>
 
 namespace {
@@ -72,13 +74,40 @@ public:
 uint32_t us(Clock::duration d) {
     return duration_cast<microseconds>(d).count();
 }
+
+enum class Exchange { Ok, Stopped, Failed, Timeout };
+
+template<class Pump>
+Exchange transfer(int fd, int control, const Pump& pump, Clock::time_point deadline,
+                  const void* src, void* dst, size_t bytes) {
+    size_t offset = 0;
+    while (offset < bytes) {
+        auto ms = duration_cast<milliseconds>(deadline - Clock::now()).count();
+        if (ms <= 0) return Exchange::Timeout;
+        pollfd fds[] = {{control, POLLIN, 0}, {fd, short(src ? POLLOUT : POLLIN), 0}};
+        int ready = poll(fds, 2, int(ms));
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready < 0) return Exchange::Failed;
+        if (!ready) return Exchange::Timeout;
+        if (fds[0].revents && !pump()) return Exchange::Stopped;
+        if (!fds[1].revents) continue;
+        auto n = src ? send(fd, static_cast<const uint8_t*>(src) + offset, bytes - offset,
+                            MSG_DONTWAIT | MSG_NOSIGNAL)
+                     : recv(fd, static_cast<uint8_t*>(dst) + offset, bytes - offset, MSG_DONTWAIT);
+        if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+        if (n <= 0) return Exchange::Failed;
+        offset += n;
+    }
+    return Exchange::Ok;
 }
 
-int runMobile(ICamera& cam, IDetector& detector, const DetectTiming& timing, int control, int preview) {
+int session(ICamera& cam, IDetector* detector, const DetectTiming* timing, int control, int preview,
+            int gpuFd, Model model) {
     Preview output(preview);
     Focus focus(Config{});
     bool active = false;
     uint32_t epoch = 0, seq = 0, frames = 0, fps = 0;
+    uint32_t pending = 0;
     auto heartbeat = Clock::now(), lastFrame = heartbeat, window = heartbeat;
     auto reply = [&](char code) {
         return send(control, &code, 1, MSG_DONTWAIT | MSG_NOSIGNAL) == 1;
@@ -130,18 +159,55 @@ int runMobile(ICamera& cam, IDetector& detector, const DetectTiming& timing, int
         Header h{0x41463131, ++seq, uint32_t(stamp >> 32), uint32_t(stamp),
                  uint32_t(frame.jpeg.size()), us(captured - start)};
         if (active && generation == epoch) {
-            auto aim = focus.update(detector.detect(frame));
-            h[6] = timing.decodeMs * 1000;
-            h[7] = timing.inferMs * 1000;
+            std::vector<Box> boxes;
+            if (gpuFd >= 0) {
+                auto deadline = start + 500ms;
+                auto state = Exchange::Ok;
+                gpu::Result r{};
+                if (pending) {
+                    state = transfer(gpuFd, control, pump, deadline, nullptr, &r, sizeof r);
+                    if (state == Exchange::Ok && (r.seq != pending || r.model != uint32_t(model)))
+                        state = Exchange::Failed;
+                    if (state == Exchange::Timeout) state = Exchange::Failed;
+                    if (state == Exchange::Ok) pending = 0;
+                }
+                gpu::Request req{seq, uint32_t(model), uint32_t(frame.jpeg.size())};
+                if (state == Exchange::Ok)
+                    state = transfer(gpuFd, control, pump, deadline, &req, nullptr, sizeof req);
+                if (state == Exchange::Ok)
+                    state = transfer(gpuFd, control, pump, deadline, frame.jpeg.data(), nullptr, frame.jpeg.size());
+                if (state == Exchange::Timeout) state = Exchange::Failed;
+                if (state == Exchange::Ok) {
+                    state = transfer(gpuFd, control, pump, deadline, nullptr, &r, sizeof r);
+                    if (state == Exchange::Ok && !r.valid(req)) state = Exchange::Failed;
+                    if (state == Exchange::Timeout) pending = req.seq;
+                }
+                if (state == Exchange::Stopped) break;
+                if (state == Exchange::Failed) {
+                    char marker = 'X';
+                    send(gpuFd, &marker, 1, MSG_DONTWAIT | MSG_NOSIGNAL);
+                    return 22;
+                }
+                if (state == Exchange::Ok) {
+                    boxes.assign(r.boxes, r.boxes + r.count);
+                    h[6] = r.decodeMs * 1000;
+                    h[7] = r.inferMs * 1000;
+                }
+            } else {
+                boxes = detector->detect(frame);
+                h[6] = timing->decodeMs * 1000;
+                h[7] = timing->inferMs * 1000;
+            }
             if (!pump()) break;
             auto now = Clock::now();
             if (!cam.available()) { reply('L'); return 2; }
-            if (generation == epoch && (now - start > 500ms || timing.inferMs <= 0)) {
+            if (active && generation == epoch && (now - start >= 500ms || !h[7])) {
                 active = false;
                 focus = Focus(Config{});
                 if (!reply('P')) break;
             }
-            if (active && generation == epoch && aim) {
+            auto aim = active && generation == epoch ? focus.update(boxes) : Focus::Aim{};
+            if (aim) {
                 if (focus.due(aim, now)) {
                     if (!cam.setAfPoint(aim->first, aim->second)) {
                         active = false;
@@ -172,4 +238,14 @@ int runMobile(ICamera& cam, IDetector& detector, const DetectTiming& timing, int
         output.publish(h, std::move(frame));
     }
     return 0;
+}
+}
+
+int runMobile(ICamera& cam, IDetector& detector, const DetectTiming& timing, int control, int preview) {
+    return session(cam, &detector, &timing, control, preview, -1, Model::Yolo11);
+}
+
+int runMobileGpu(ICamera& cam, Model model, int control, int preview, int gpu) {
+    if (gpu < 0) return 22;
+    return session(cam, nullptr, nullptr, control, preview, gpu, model);
 }
