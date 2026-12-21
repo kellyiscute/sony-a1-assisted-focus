@@ -2,10 +2,10 @@
 
 #include <array>
 
-enum class Model { Yolo11, OpenImages, MegaDetector };
+enum class Model { Yolo11, OpenImages, MegaDetector, Yolo11s };
 
 inline const char* animalName(Model model, int cls) {
-    if (model == Model::Yolo11) {
+    if (model == Model::Yolo11 || model == Model::Yolo11s) {
         static constexpr const char* names[] = {
             "bird", "cat", "dog", "horse", "sheep", "cow", "elephant", "bear", "zebra", "giraffe"
         };

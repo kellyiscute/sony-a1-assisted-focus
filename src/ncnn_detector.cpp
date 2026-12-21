@@ -61,6 +61,7 @@ struct NcnnDetector::Impl {
 
 bool DetectorOptions::select(const std::string& id) {
     if (id == "yolo11") model = Model::Yolo11;
+    else if (id == "yolo11s") model = Model::Yolo11s;
     else if (id == "oiv7") model = Model::OpenImages;
     else if (id == "mdv6") model = Model::MegaDetector;
     else return false;
@@ -96,6 +97,7 @@ NcnnDetector::NcnnDetector(const DetectorOptions& o) : impl(new Impl), opt(o) {
     if (opt.prefix.empty()) {
         switch (opt.model) {
             case Model::Yolo11: opt.prefix = "models/yolo11n_416.ncnn"; break;
+            case Model::Yolo11s: opt.prefix = "models/yolo11s_416.ncnn"; break;
             case Model::OpenImages: opt.prefix = "models/oiv7_416.ncnn"; break;
             case Model::MegaDetector: opt.prefix = "models/mdv6_416.ncnn"; break;
         }
@@ -209,14 +211,15 @@ std::vector<Box> NcnnDetector::detectRgb(const uint8_t* rgb, int w, int h) {
     if (ex.extract("out0", out) != 0 || out.empty()) return {};
     auto t1 = clk::now();
 
-    const int nc = opt.model == Model::Yolo11 ? 80 : opt.model == Model::OpenImages ? 601 : 3;
+    const bool coco = opt.model == Model::Yolo11 || opt.model == Model::Yolo11s;
+    const int nc = coco ? 80 : opt.model == Model::OpenImages ? 601 : 3;
     if (out.dims != 2 || out.w != 3549 || out.h != 4 + nc || out.elempack != 1 ||
         out.elemsize != sizeof(float)) return {};
     std::vector<Box> cand;
     impl->bestScores.assign(out.w, opt.preScore);
     impl->bestClasses.assign(out.w, -1);
     for (int c = 0; c < nc; ++c) {
-        if (opt.model == Model::Yolo11 && !animalName(opt.model, c)) continue;
+        if (coco && !animalName(opt.model, c)) continue;
         const float* scores = out.row(4 + c);
         for (int i = 0; i < out.w; ++i) {
             if (scores[i] > impl->bestScores[i]) {

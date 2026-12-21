@@ -10,6 +10,7 @@ allowed = [
     DetectionModel, head.Detect, head.v10Detect, conv.Conv, conv.Concat,
     block.SPPF, block.C2f, block.DFL, block.Bottleneck, block.C2fCIB,
     block.CIB, block.SCDown, block.RepVGGDW, block.PSA, block.Attention,
+    block.C3k2, block.C3k, block.C2PSA, block.PSABlock, conv.DWConv,
     nn.ModuleList, nn.Sequential, nn.Conv2d, nn.BatchNorm2d, nn.Upsample,
     nn.Identity, nn.SiLU, nn.MaxPool2d,
 ]
@@ -22,6 +23,8 @@ def export(weights, name):
     model = (checkpoint.get("ema") or checkpoint["model"]).float().eval()
     if name == "oiv7":
         assert [model.names[i] for i in (106, 307, 313)] == ["Cheetah", "Leopard", "Lion"]
+    elif name == "yolo11s":
+        assert len(model.names) == 80 and model.names[20] == "elephant"
     else:
         assert model.names == {0: "animal", 1: "person", 2: "vehicle"}
         model.end2end = False
@@ -30,7 +33,7 @@ def export(weights, name):
     detect.export = True
     detect.format = "ncnn"
     sample = torch.zeros(1, 3, 416, 416)
-    expected = (1, 605 if name == "oiv7" else 7, 3549)
+    expected = (1, {"oiv7": 605, "yolo11s": 84}.get(name, 7), 3549)
     assert model(sample).shape == expected and not detect.end2end and not detect.xyxy
     path = f"{name}_416.torchscript"
     torch.jit.trace(model, sample, strict=False, check_trace=False).save(path)
@@ -41,3 +44,4 @@ def export(weights, name):
 if __name__ == "__main__":
     export("yolov8n-oiv7.pt", "oiv7")
     export("MDV6-yolov10-c.pt", "mdv6")
+    export("yolo11s.pt", "yolo11s")

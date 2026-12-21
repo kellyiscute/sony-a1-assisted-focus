@@ -11,3 +11,4 @@ local.properties
 *.keystore
 models/oiv7_416.ncnn.*
 models/mdv6_416.ncnn.*
+models/yolo11s_416.ncnn.*

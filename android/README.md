@@ -1,18 +1,19 @@
 # α1 随行助手 · 离线试用
 
-**0.4.0 实验版，GPU 推理和 Wi-Fi（PTP-IP）连接尚未用小米 17 和 ILCE-1 真机验证。** 先试取景，再开辅助。APK 自带最小 Ubuntu 24.04 arm64 用户空间、依赖、程序、三个 416 模型，以及 Linux 内 CPU ncnn；Vulkan GPU 版本在 APK 的 Android 原生库里。不含 Sony SDK。不需要 Termux、BusyBox、下载系统或手机编译。仅供持有对应授权的本人测试，勿分发 APK、SDK 或模型。
+**0.4.1 实验版，GPU 推理和 Wi-Fi（PTP-IP）连接尚未用小米 17 和 ILCE-1 真机验证。** 先试取景，再开辅助。APK 自带最小 Ubuntu 24.04 arm64 用户空间、依赖、程序、四个 416 模型，以及 Linux 内 CPU ncnn；Vulkan GPU 版本在 APK 的 Android 原生库里。不含 Sony SDK。不需要 Termux、BusyBox、下载系统或手机编译。仅供持有对应授权的本人测试，勿分发 APK、SDK 或模型。
 
 ## 从 0.1.1 升级与离线切换
 
-1. 停止并断开，再用同签名 APK 覆盖安装（0.2.0 → 0.4.0 版本码 3 → 7，0.3.x → 0.4.0 为 4–6 → 7）。**需重新选择一次原 `linux_arm_v8` 目录**：0.4.0 改了 chroot 内的程序（加入 PTP-IP），运行环境版本随之变化；旧环境保留、不会被覆盖。请勿卸载或删除 SDK 文件。建议安装前留 400 MB，导入时需至少 160 MB 可用空间。
+1. 停止并断开，再用同签名 APK 覆盖安装（0.2.0 → 0.4.1 版本码 3 → 8，0.3.x → 0.4.1 为 4–6 → 8）。**需重新选择一次原 `linux_arm_v8` 目录**：0.4.1 改了 chroot 内的程序（加入 PTP-IP）并新增 YOLO11s 模型，运行环境版本随之变化；旧环境保留、不会被覆盖。请勿卸载或删除 SDK 文件。建议安装前留 400 MB，导入时需至少 160 MB 可用空间。
 2. 首页选「推理设备」和模型，两项都会保存在本机。连接后顶部显示会话模型；默认仅取景，按「开始辅助」才推理。切换须「停止并断开」，仅暂停不行。新连接只加载一个模型，清空跟踪状态，不自动恢复发令。若不满意，直接选回 YOLO11n；Android 通常不允许用旧 APK 覆盖降级。
-3. 三种模式仍按位置、面积和分数跟踪任意入选动物，不偏向猎豹、不显示物种鉴定结果。人体、车辆标签不参与选点，但误识别仍可能发生。身体框不是眼睛。
+3. 四种模式仍按位置、面积和分数跟踪任意入选动物，不偏向猎豹、不显示物种鉴定结果。人体、车辆标签不参与选点，但误识别仍可能发生。身体框不是眼睛。
 
 | 模型 | 选点范围 |
 | --- | --- |
 | YOLO11n（默认） | 原始 COCO 十类：鸟、猫、狗、马、羊、牛、象、熊、斑马、长颈鹿 |
 | YOLOv8n OIV7 | 601 类中保留 [109 个动物标签](../src/wildlife.hpp)，含 Cheetah 106、Leopard 307、Lion 313、Antelope 9、Rhinoceros 422 等。输出较大，可能较慢 |
 | MegaDetector V6 YOLOv10 Compact | 3 类中只保留 animal 0；不区分动物种类，排除 person 1、vehicle 2 |
+| YOLO11s（建议配合 GPU） | 与 YOLO11n 相同的 COCO 十类；Ultralytics 官方 yolo11s.pt 经 `setup/convert-models.sh` 导出为 416 输入。小米 17 GPU 重放每帧含前后处理约 27 ms（YOLO11n 约 19 ms），CPU 下明显更慢 |
 
 ## 推理设备：CPU 与 GPU
 
@@ -44,7 +45,7 @@
 
 1. 将 APK 及自己合法取得的 `sdk/linux_arm_v8/` **整个目录**私下复制到手机本地，例如 `Documents/linux_arm_v8`。选择子目录而不是存储根目录。不要把私有库发到仓库或对话。目录必须包含 `libCr_Core.so`、`libmonitor_protocol.so`、`libmonitor_protocol_pf.so`，以及 `CrAdapter/` 下的 `libCr_PTP_USB.so`、`libCr_PTP_IP.so`、`libusb-1.0.so`、`libssh2.so`。版本由构建时七个文件的 SHA-256 精确限定，不是任选一个 ARM SDK。
 2. 安装 APK。如果已有 **Sui** 提供的 Shizuku API 13+，无需另装管理器；否则用 KernelSU / SukiSU 授权 **Shizuku 13+**，让它“通过 root 启动”。打开随行助手，在 Sui 或 Shizuku 弹窗中授权本 App。拒绝后可点连接重试。ADB / 无线调试 UID 2000 不可用。重启后检查服务是否已启动。
-3. 留至少 160 MB 可用空间。点「选择 linux_arm_v8 文件夹」并允许访问该目录。App 只打开指定的七个文件，经文件描述符交接。安装在独立的 `/data/local/alphafocus/<版本>/`，逐文件检查大小和 SHA-256。在私有挂载空间里启动实际 chroot，试加载 USB 适配库、解码自生成灰色 JPEG 并依次自检全部三个模型。成功后才切换到新目录；失败后重选。无需插相机。
+3. 留至少 160 MB 可用空间。点「选择 linux_arm_v8 文件夹」并允许访问该目录。App 只打开指定的七个文件，经文件描述符交接。安装在独立的 `/data/local/alphafocus/<版本>/`，逐文件检查大小和 SHA-256。在私有挂载空间里启动实际 chroot，试加载 USB 和网络适配库、解码自生成灰色 JPEG 并依次自检全部四个模型。成功后才切换到新目录；失败后重选。无需插相机。
 4. 该目录不属于 Android 应用数据，卸载 APK 不会自动删除它。首版不提供自动清理旧版本；不要删除其他 chroot。App 不开网络端口，不请求联网、相机或全盘存储权限。
 
 ## 第一次连线
