@@ -21,6 +21,8 @@ target_link_libraries(af_detector PUBLIC ncnn PkgConfig::TURBOJPEG)
 # 离线检测工具
 add_executable(detect_jpeg tools/detect_jpeg.cpp)
 target_link_libraries(detect_jpeg af_detector)
+add_executable(test_models tests/test_models.cpp)
+target_link_libraries(test_models af_detector)
 
 # 逻辑测试（不需要相机和模型）
 add_executable(af_assist_stub src/af_assist.cpp)

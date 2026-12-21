@@ -18,6 +18,9 @@ public final class MainActivity extends Activity {
     private static final int SDK = 10, PERMISSION = 11;
     private static final int AMBER = 0xffffbe51;
     private TextView status, metrics, title, guide;
+    private ScrollView setup;
+    private RadioGroup models;
+    private WildlifeModel selected;
     private Button primary, stop;
     private Finder finder;
     private Session session;
@@ -48,6 +51,8 @@ public final class MainActivity extends Activity {
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         permissionRequested = saved != null && saved.getBoolean("permissionRequested");
+        selected = WildlifeModel.find(getPreferences(MODE_PRIVATE).getString("model", ""));
+        if (selected == null) selected = WildlifeModel.YOLO11;
         layout();
         args = new Shizuku.UserServiceArgs(new ComponentName(this, RootService.class))
                 .daemon(false).processNameSuffix("camera").debuggable(false)
@@ -105,6 +110,7 @@ public final class MainActivity extends Activity {
     }
 
     private void connect(boolean prompt) {
+        if (session != null) return;
         if (bound && service == null) return;
         try {
             if (!Shizuku.pingBinder()) {
@@ -180,14 +186,15 @@ public final class MainActivity extends Activity {
         status((sony ? "已发现 Sony USB" : "系统未报告 Sony USB") + " · 正在尝试 SDK 连接");
         try { session = new Session(this); }
         catch (IOException e) { status("无法创建本地通信通道"); return; }
-        guide.setVisibility(View.GONE);
+        title.setText("α1   /   " + selected.title);
+        setup.setVisibility(View.GONE);
         finder.setVisibility(View.VISIBLE);
         finder.setKeepScreenOn(true);
         metrics.setText("等待首帧…");
         stop.setVisibility(View.VISIBLE);
         stop.setEnabled(true);
         mode(false, false);
-        session.start(service);
+        session.start(service, selected);
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
@@ -196,7 +203,7 @@ public final class MainActivity extends Activity {
         IRoot current = service;
         if (current == null) { lost("请重新连接 Shizuku"); return; }
         busy = true;
-        status("校验 SDK、安装 Ubuntu 并测试推理…");
+        status("校验 SDK、安装 Ubuntu 并依次自检三个模型…");
         idle();
         new Thread(() -> {
             String reply;
@@ -218,16 +225,18 @@ public final class MainActivity extends Activity {
     }
 
     private void idle() {
+        if (session != null) return;
         title.setText("α1   /   随行助手");
-        guide.setVisibility(View.VISIBLE);
+        setup.setVisibility(View.VISIBLE);
+        for (int i = 0; i < models.getChildCount(); i++) models.getChildAt(i).setEnabled(!busy);
         finder.setVisibility(View.GONE);
         stop.setVisibility(View.GONE);
         primary.setEnabled(!busy);
         primary.setText(busy ? "处理中…" : service == null ? "连接 " + provider() :
                 installed ? "连接相机 · 仅取景" : "选择 linux_arm_v8 文件夹");
         guide.setText(installed ?
-                "03    连接 α1\n\nUSB 数据线直连 · PC 遥控模式\nAF-C · 跟踪：定点 · 动物眼部识别\n\n默认仅取景。切到后台或锁屏即断开。" :
-                "01    Sui 或 root 模式 Shizuku 授权\n\n02    离线安装 Ubuntu 24.04\n\n运行包已内置。请选择本人获授权的 Sony SDK 目录 linux_arm_v8，包含 CrAdapter。文件仅保存在本机。");
+                "USB 数据线直连 · PC 遥控模式\nAF-C · 跟踪：定点 · 动物眼部识别\n\n默认仅取景。切到后台或锁屏即断开。" :
+                "请先授权 Sui 或 root 模式 Shizuku。\n\n首次安装或升级后，请选择本人获授权的 Sony SDK 目录 linux_arm_v8，包含 CrAdapter。无需联网，旧环境保留。");
     }
 
     void status(String text) { status.setText(text); }
@@ -279,11 +288,37 @@ public final class MainActivity extends Activity {
         status = label(15, 0xfff2f6f7);
         body.addView(status);
         FrameLayout center = new FrameLayout(this);
-        ScrollView scroll = new ScrollView(this);
-        guide = label(17, 0xffd1dbdf);
-        guide.setPadding(dp(8), dp(24), dp(8), dp(24));
-        scroll.addView(guide);
-        center.addView(scroll);
+        setup = new ScrollView(this);
+        LinearLayout options = new LinearLayout(this);
+        options.setOrientation(LinearLayout.VERTICAL);
+        TextView heading = label(16, AMBER);
+        heading.setText("离线识别模型 · 停止并断开后可切换");
+        options.addView(heading);
+        models = new RadioGroup(this);
+        for (WildlifeModel model : WildlifeModel.values()) {
+            RadioButton button = new RadioButton(this);
+            button.setId(View.generateViewId());
+            button.setTag(model);
+            button.setText(model.title + "\n" + model.detail);
+            button.setTextSize(15);
+            button.setPadding(dp(8), dp(10), dp(4), dp(10));
+            button.setButtonTintList(android.content.res.ColorStateList.valueOf(AMBER));
+            models.addView(button, new RadioGroup.LayoutParams(-1, -2));
+            if (model == selected) models.check(button.getId());
+        }
+        models.setOnCheckedChangeListener((group, id) -> {
+            selected = (WildlifeModel) group.findViewById(id).getTag();
+            getPreferences(MODE_PRIVATE).edit().putString("model", selected.id).apply();
+        });
+        options.addView(models);
+        TextView hint = label(14, 0xffacbec4);
+        hint.setText("自动记住选择。所有动物均可选点，不优先某个物种。动物框不是眼睛位置。");
+        options.addView(hint);
+        guide = label(16, 0xffd1dbdf);
+        guide.setPadding(0, dp(20), 0, dp(16));
+        options.addView(guide);
+        setup.addView(options);
+        center.addView(setup);
         finder = new Finder(this);
         center.addView(finder);
         body.addView(center, new LinearLayout.LayoutParams(-1, 0, 1));

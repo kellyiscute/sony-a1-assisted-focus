@@ -27,7 +27,7 @@ final class Session {
         }
     }
 
-    void start(IRoot service) {
+    void start(IRoot service, WildlifeModel model) {
         new Thread(() -> {
             try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(control[0])) {
                 int c;
@@ -49,7 +49,7 @@ final class Session {
         new Thread(() -> {
             String result;
             try {
-                result = service.run(control[1], preview[1]);
+                result = service.run(control[1], preview[1], model.id);
             } catch (Exception e) {
                 result = "Shizuku 服务中断，请检查机身";
             } finally {

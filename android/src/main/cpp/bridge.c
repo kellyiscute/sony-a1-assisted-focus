@@ -18,7 +18,7 @@ static void readonly_bind(const char *source, const char *target, int error) {
         _exit(error);
 }
 
-static void launch(const char *root, int control, int preview, pid_t parent) {
+static void launch(const char *root, int control, int preview, const char *model, pid_t parent) {
     if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent) _exit(30);
     int check = control < 0;
     int nullfd = open("/dev/null", O_RDWR);
@@ -42,7 +42,7 @@ static void launch(const char *root, int control, int preview, pid_t parent) {
         if (cap != CAP_DAC_OVERRIDE && prctl(PR_CAPBSET_DROP, cap, 0, 0, 0)) _exit(39);
     }
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) _exit(39);
-    char *args[] = {"af_assist", check ? "--self-test" : "--mobile", NULL};
+    char *args[] = {"af_assist", check ? "--self-test" : "--mobile", (char *)model, NULL};
     char *env[] = {"LD_LIBRARY_PATH=/opt/af:/opt/af/CrAdapter:/lib",
                    "HOME=/tmp", "TMPDIR=/tmp", "LANG=C", NULL};
     execve("/opt/af/af_assist", args, env);
@@ -50,14 +50,20 @@ static void launch(const char *root, int control, int preview, pid_t parent) {
 }
 
 JNIEXPORT jint JNICALL Java_app_alphafocus_RootService_enter(
-        JNIEnv *env, jclass cls, jstring dir, jint control, jint preview) {
+        JNIEnv *env, jclass cls, jstring dir, jint control, jint preview, jstring model) {
     (void)cls;
     if (getuid() || geteuid()) return 30;
     const char *path = (*env)->GetStringUTFChars(env, dir, NULL);
     if (!path) return 30;
+    const char *id = (*env)->GetStringUTFChars(env, model, NULL);
+    if (!id) {
+        (*env)->ReleaseStringUTFChars(env, dir, path);
+        return 30;
+    }
     pid_t parent = getpid();
     pid_t pid = fork();
-    if (!pid) launch(path, control, preview, parent);
+    if (!pid) launch(path, control, preview, id, parent);
+    (*env)->ReleaseStringUTFChars(env, model, id);
     (*env)->ReleaseStringUTFChars(env, dir, path);
     if (pid < 0) return 30;
     int remaining = control < 0 ? 200 : -1;

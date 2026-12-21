@@ -19,15 +19,33 @@ struct NcnnDetector::Impl {
     tjhandle tj = nullptr;
     std::vector<uint8_t> rgb;
     bool loaded = false;
+    std::vector<float> bestScores;
+    std::vector<int> bestClasses;
 };
+
+bool DetectorOptions::select(const std::string& id) {
+    if (id == "yolo11") model = Model::Yolo11;
+    else if (id == "oiv7") model = Model::OpenImages;
+    else if (id == "mdv6") model = Model::MegaDetector;
+    else return false;
+    return true;
+}
 
 NcnnDetector::NcnnDetector(const DetectorOptions& o) : impl(new Impl), opt(o) {
     impl->net.opt.num_threads = opt.threads;
     impl->net.opt.use_vulkan_compute = false;   // chroot 里不折腾 GPU
     impl->net.opt.lightmode = true;
     // ARM 上 ncnn 默认开 fp16 存储/计算（use_fp16_* 默认为 true），无需手动设置
-    if (impl->net.load_param(opt.param.c_str()) != 0 || impl->net.load_model(opt.bin.c_str()) != 0) {
-        std::fprintf(stderr, "NcnnDetector: 读取模型失败 %s / %s\n", opt.param.c_str(), opt.bin.c_str());
+    if (opt.prefix.empty()) {
+        switch (opt.model) {
+            case Model::Yolo11: opt.prefix = "models/yolo11n_416.ncnn"; break;
+            case Model::OpenImages: opt.prefix = "models/oiv7_416.ncnn"; break;
+            case Model::MegaDetector: opt.prefix = "models/mdv6_416.ncnn"; break;
+        }
+    }
+    if (impl->net.load_param((opt.prefix + ".param").c_str()) != 0 ||
+        impl->net.load_model((opt.prefix + ".bin").c_str()) != 0) {
+        std::fprintf(stderr, "NcnnDetector: 读取模型失败 %s\n", opt.prefix.c_str());
         return;
     }
     impl->tj = tjInitDecompress();
@@ -95,25 +113,33 @@ std::vector<Box> NcnnDetector::detectRgb(const uint8_t* rgb, int w, int h) {
     if (ex.extract("out0", out) != 0 || out.empty()) return {};
     auto t1 = clk::now();
 
-    // 输出 out: h = 4 + 80 行，w = 锚点数（416 输入时 3549）
-    // 前 4 行是 cx, cy, w, h（输入图像素坐标），后 80 行是已过 sigmoid 的类别分数
+    const int nc = opt.model == Model::Yolo11 ? 80 : opt.model == Model::OpenImages ? 601 : 3;
+    if (out.dims != 2 || out.w != 3549 || out.h != 4 + nc || out.elempack != 1 ||
+        out.elemsize != sizeof(float)) return {};
     std::vector<Box> cand;
-    const int N = out.w, rows = out.h;
-    if (rows < 5) return {};
-    const int nc = rows - 4;
-    for (int i = 0; i < N; ++i) {
-        int bestC = -1; float bestS = opt.preScore;
-        for (int c = 0; c < nc; ++c) {
-            if (opt.animalsOnly && !isAnimal(c)) continue;
-            float s = out.row(4 + c)[i];
-            if (s > bestS) { bestS = s; bestC = c; }
+    impl->bestScores.assign(out.w, opt.preScore);
+    impl->bestClasses.assign(out.w, -1);
+    for (int c = 0; c < nc; ++c) {
+        if (opt.model == Model::Yolo11 && !animalName(opt.model, c)) continue;
+        const float* scores = out.row(4 + c);
+        for (int i = 0; i < out.w; ++i) {
+            if (scores[i] > impl->bestScores[i]) {
+                impl->bestScores[i] = scores[i];
+                impl->bestClasses[i] = c;
+            }
         }
-        if (bestC < 0) continue;
+    }
+    for (int i = 0; i < out.w; ++i) {
+        int bestC = impl->bestClasses[i];
+        float bestS = impl->bestScores[i];
+        if (!animalName(opt.model, bestC) || bestS > 1) continue;
         float cx = out.row(0)[i], cy = out.row(1)[i], bw = out.row(2)[i], bh = out.row(3)[i];
+        if (!std::isfinite(cx + cy + bw + bh) || bw <= 0 || bh <= 0) continue;
         // 去掉 letterbox，换算到原图归一化坐标
         auto nx = [&](float x) { return std::clamp((x - padL) / scale / w, 0.f, 1.f); };
         auto ny = [&](float y) { return std::clamp((y - padT) / scale / h, 0.f, 1.f); };
-        cand.push_back({nx(cx - bw / 2), ny(cy - bh / 2), nx(cx + bw / 2), ny(cy + bh / 2), bestS, bestC});
+        cand.push_back({nx(cx - bw / 2), ny(cy - bh / 2), nx(cx + bw / 2), ny(cy + bh / 2),
+                        bestS, bestC, opt.model});
     }
 
     // 不分类别的 NMS（IoU 对 x、y 分别缩放不变，所以在归一化坐标下算即可）

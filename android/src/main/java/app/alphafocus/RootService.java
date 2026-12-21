@@ -27,7 +27,7 @@ public final class RootService extends IRoot.Stub {
         owner = context.getApplicationInfo().uid;
     }
 
-    private static native int enter(String dir, int control, int preview);
+    private static native int enter(String dir, int control, int preview, String model);
 
     private void authorize() {
         if (Process.myUid() != 0 || Binder.getCallingUid() != owner)
@@ -105,8 +105,10 @@ public final class RootService extends IRoot.Stub {
                         Files.createDirectories(new File(STAGE, path).toPath());
                     for (String path : new String[]{"dev/null","dev/urandom"})
                         Files.createFile(new File(STAGE, path).toPath());
-                    int code = enter(STAGE.getPath(), -1, -1);
-                    if (code != 0) return reason(code);
+                    for (WildlifeModel model : WildlifeModel.values()) {
+                        int code = enter(STAGE.getPath(), -1, -1, model.id);
+                        if (code != 0) return model.title + " · " + reason(code);
+                    }
                     Os.rename(STAGE.getPath(), ROOT.getPath());
                     return "OK";
                 } finally {
@@ -122,13 +124,14 @@ public final class RootService extends IRoot.Stub {
         try { if (p != null) p.close(); } catch (IOException ignored) {}
     }
 
-    @Override public String run(ParcelFileDescriptor control, ParcelFileDescriptor preview) {
+    @Override public String run(ParcelFileDescriptor control, ParcelFileDescriptor preview, String model) {
         try {
             return exclusive(() -> {
+                if (WildlifeModel.find(model) == null) return "未知模型，请重新选择";
                 privateDir(ROOT);
                 for (Entry entry : Payload.RUNTIME) entry.check(ROOT);
                 for (Entry entry : Payload.SDK) entry.check(new File(ROOT, "opt/af"));
-                int code = enter(ROOT.getPath(), control.getFd(), preview.getFd());
+                int code = enter(ROOT.getPath(), control.getFd(), preview.getFd(), model);
                 return code == 0 ? "已停止并断开" : reason(code);
             });
         } finally {
