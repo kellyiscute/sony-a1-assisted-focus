@@ -32,6 +32,7 @@ struct Frame { std::vector<uint8_t> jpeg; };
 // ---------- 接口 ----------
 struct ICamera {
     virtual ~ICamera() = default;
+    virtual bool available() const { return true; }
     virtual bool getLiveView(Frame& out) = 0;          // 取一帧实时画面（JPEG）
     virtual bool setAfPoint(float nx, float ny) = 0;   // 归一化坐标 -> 相机对焦点
 };
@@ -99,7 +100,7 @@ public:
             }
         }
         if (!pick) {
-            if (current && ++missed < cfg.lostFrames) return aim;  // 短暂丢失：保持原位
+            if (current && ++missed < cfg.lostFrames) return std::nullopt;
             // 重新选：面积大且靠近画面中心的优先
             float best = -1;
             for (const auto& c : cands) {
@@ -132,36 +133,58 @@ private:
     int missed = 0;
 };
 
+class Focus {
+public:
+    using Clock = std::chrono::steady_clock;
+    using Aim = std::optional<std::pair<float, float>>;
+    explicit Focus(const Config& c) : cfg(c), tracker(c) {}
+
+    Aim update(const std::vector<Box>& boxes) {
+        auto aim = tracker.update(boxes);
+        if (!tracker.target()) last.reset();
+        return aim;
+    }
+    const std::optional<Box>& target() const { return tracker.target(); }
+    bool due(const Aim& aim, Clock::time_point now) const {
+        return aim && now >= next &&
+            (!last || std::hypot(aim->first - last->first, aim->second - last->second) >= cfg.deadband);
+    }
+    void sent(const Aim& aim, Clock::time_point now) {
+        last = aim;
+        next = now + std::chrono::milliseconds(cfg.minSendMs);
+    }
+private:
+    Config cfg;
+    TargetTracker tracker;
+    Aim last;
+    Clock::time_point next{};
+};
+
 // ---------- 主循环 ----------
 // stop 为 true 时退出；paused 为 true 时照常取帧但不发指令（交还手动控制）
 inline void run(ICamera& cam, IDetector& det, const Config& cfg, int maxFrames = -1,
                 const std::atomic<bool>* stop = nullptr,
                 const std::atomic<bool>* paused = nullptr) {
     using clock = std::chrono::steady_clock;
-    TargetTracker tracker(cfg);
-    std::optional<std::pair<float, float>> lastSent;
-    auto lastSendTime = clock::now() - std::chrono::seconds(1);
+    Focus focus(cfg);
 
     for (int n = 0; maxFrames < 0 || n < maxFrames; ++n) {
         if (stop && *stop) break;
         Frame f;
+        bool active = !paused || !*paused;
+        auto start = clock::now();
         if (!cam.getLiveView(f)) {
+            if (!active || !cam.available()) focus = Focus(cfg);
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
             continue;
         }
-        auto target = tracker.update(det.detect(f));
-        if (!target) continue;               // 没目标：不动对焦点，交还给相机/人
-        if (paused && *paused) continue;
-
+        auto target = focus.update(det.detect(f));
         auto now = clock::now();
-        bool timeOk = std::chrono::duration_cast<std::chrono::milliseconds>(
-                          now - lastSendTime).count() >= cfg.minSendMs;
-        bool moved = !lastSent ||
-            std::hypot(target->first - lastSent->first,
-                       target->second - lastSent->second) >= cfg.deadband;
-        if (timeOk && moved && cam.setAfPoint(target->first, target->second)) {
-            lastSent = target;
-            lastSendTime = now;
+        if (!active || (paused && *paused) || now - start > std::chrono::milliseconds(500)) {
+            focus = Focus(cfg);
+            continue;
         }
+        if (focus.due(target, now) && !(stop && *stop) && cam.setAfPoint(target->first, target->second))
+            focus.sent(target, now);
     }
 }

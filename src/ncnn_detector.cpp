@@ -42,12 +42,14 @@ bool NcnnDetector::ok() const { return impl->loaded; }
 
 std::vector<Box> NcnnDetector::detect(const Frame& f) {
     timing = {};
+    decW = decH = 0;
     if (!impl->loaded || f.jpeg.empty()) return {};
     auto t0 = clk::now();
 
     int w = 0, h = 0, subsamp = 0, cs = 0;
     if (tjDecompressHeader3(impl->tj, f.jpeg.data(), (unsigned long)f.jpeg.size(), &w, &h, &subsamp, &cs) != 0)
         return {};
+    if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return {};
     // 用 libjpeg-turbo 的 DCT 缩放直接解码成小图：长边不小于模型输入即可，省解码和缩放时间
     int nsf = 0;
     tjscalingfactor* sf = tjGetScalingFactors(&nsf);
@@ -88,9 +90,9 @@ std::vector<Box> NcnnDetector::detectRgb(const uint8_t* rgb, int w, int h) {
     in.substract_mean_normalize(nullptr, norm);
 
     ncnn::Extractor ex = impl->net.create_extractor();
-    ex.input("in0", in);
+    if (ex.input("in0", in) != 0) return {};
     ncnn::Mat out;
-    ex.extract("out0", out);
+    if (ex.extract("out0", out) != 0 || out.empty()) return {};
     auto t1 = clk::now();
 
     // 输出 out: h = 4 + 80 行，w = 锚点数（416 输入时 3549）

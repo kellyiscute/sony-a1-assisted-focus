@@ -28,6 +28,9 @@ target_compile_definitions(af_assist_stub PRIVATE STUB)
 target_include_directories(af_assist_stub PRIVATE src)
 add_executable(test_tracker tests/test_tracker.cpp)
 target_include_directories(test_tracker PRIVATE src)
+add_executable(test_mobile tests/test_mobile.cpp src/mobile_session.cpp)
+target_include_directories(test_mobile PRIVATE src)
+target_link_libraries(test_mobile PRIVATE pthread)
 
 # 主程序（SonyCamera 写好之前只能编译，运行会提示未实现）
 add_executable(af_assist src/af_assist.cpp)
@@ -35,22 +38,26 @@ target_link_libraries(af_assist af_detector)
 
 # 索尼 Camera Remote SDK（不提交进仓库）
 #   cmake -DSONY_SDK_DIR=/root/sdk ..
-# 目录结构按记忆（TODO(核实)）：
-#   $SONY_SDK_DIR/app/CRSDK/*.h                 头文件
-#   $SONY_SDK_DIR/external/crsdk/libCr_Core.so  主库
-#   $SONY_SDK_DIR/external/crsdk/CrAdapter/     适配库（libCr_PTP_USB.so 等，运行时从可执行文件旁的 CrAdapter/ 加载）
 set(SONY_SDK_DIR "" CACHE PATH "索尼 Camera Remote SDK 根目录")
 if(SONY_SDK_DIR)
-  find_path(CRSDK_INCLUDE CRSDK/CameraRemote_SDK.h PATHS "${SONY_SDK_DIR}/app" "${SONY_SDK_DIR}" NO_DEFAULT_PATH REQUIRED)
-  find_library(CRSDK_CORE Cr_Core PATHS "${SONY_SDK_DIR}/external/crsdk" "${SONY_SDK_DIR}" NO_DEFAULT_PATH REQUIRED)
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    set(cr_platform linux_arm_v8)
+  elseif(CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+    set(cr_platform linux_x86_64)
+  else()
+    message(FATAL_ERROR "Unsupported SDK architecture: ${CMAKE_SYSTEM_PROCESSOR}")
+  endif()
+  find_path(CRSDK_INCLUDE CameraRemote_SDK.h PATHS "${SONY_SDK_DIR}/headers" "${SONY_SDK_DIR}/app/CRSDK" "${SONY_SDK_DIR}/CRSDK" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+  find_library(CRSDK_CORE Cr_Core PATHS "${SONY_SDK_DIR}/${cr_platform}" "${SONY_SDK_DIR}/external/crsdk" "${SONY_SDK_DIR}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH REQUIRED)
   get_filename_component(CRSDK_LIBDIR "${CRSDK_CORE}" DIRECTORY)
 
   add_library(sony_camera STATIC src/sony_camera.cpp)
+  target_compile_options(sony_camera PRIVATE -fsigned-char)
   target_include_directories(sony_camera PUBLIC src "${CRSDK_INCLUDE}")
   target_link_libraries(sony_camera PUBLIC "${CRSDK_CORE}" pthread dl)
-  set_target_properties(sony_camera PROPERTIES INTERFACE_LINK_OPTIONS "-Wl,-rpath,${CRSDK_LIBDIR}")
 
   target_compile_definitions(af_assist PRIVATE HAVE_SONY_CAMERA)
+  target_sources(af_assist PRIVATE src/mobile_session.cpp)
   target_link_libraries(af_assist sony_camera)
 
   add_executable(lv_dump tools/lv_dump.cpp)
@@ -58,10 +65,7 @@ if(SONY_SDK_DIR)
   add_executable(af_poke tools/af_poke.cpp)
   target_link_libraries(af_poke sony_camera)
 
-  # 把 CrAdapter 复制到可执行文件旁边
-  if(EXISTS "${CRSDK_LIBDIR}/CrAdapter")
-    file(COPY "${CRSDK_LIBDIR}/CrAdapter" DESTINATION "${CMAKE_BINARY_DIR}")
-  else()
-    message(WARNING "没找到 ${CRSDK_LIBDIR}/CrAdapter，运行时可能连不上相机")
+  if(NOT CMAKE_CROSSCOMPILING AND NOT EXISTS "${CMAKE_BINARY_DIR}/CrAdapter")
+    file(CREATE_LINK "${CRSDK_LIBDIR}/CrAdapter" "${CMAKE_BINARY_DIR}/CrAdapter" SYMBOLIC)
   endif()
 endif()

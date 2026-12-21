@@ -37,6 +37,50 @@ int main() {
 #include <string>
 #ifdef HAVE_SONY_CAMERA
 #include "sony_camera.hpp"
+#include "mobile_session.hpp"
+#include <dirent.h>
+#include <dlfcn.h>
+#include <fstream>
+#include <sys/socket.h>
+#include <turbojpeg.h>
+#include <unistd.h>
+
+static char probeUsb() {
+    const std::string base = "/sys/bus/usb/devices/";
+    auto* devices = opendir(base.c_str());
+    if (!devices) return 'N';
+    char result = 'N';
+    while (auto* entry = readdir(devices)) {
+        std::string dir = base + entry->d_name;
+        unsigned vendor, bus, dev;
+        if (!(std::ifstream(dir + "/idVendor") >> std::hex >> vendor) || vendor != 0x054c) continue;
+        result = 'D';
+        if (!(std::ifstream(dir + "/busnum") >> bus) || !(std::ifstream(dir + "/devnum") >> dev)) continue;
+        char path[64];
+        std::snprintf(path, sizeof path, "/dev/bus/usb/%03u/%03u", bus, dev);
+        if (access(path, R_OK | W_OK) == 0) { result = 'U'; break; }
+    }
+    closedir(devices);
+    return result;
+}
+
+static bool selfTest(NcnnDetector& det) {
+    auto usb = dlopen("libCr_PTP_USB.so", RTLD_NOW | RTLD_LOCAL);
+    if (!usb) return false;
+    dlclose(usb);
+    auto encoder = tjInitCompress();
+    if (!encoder) return false;
+    std::vector<uint8_t> rgb(416 * 416 * 3, 114);
+    unsigned char* jpeg = nullptr;
+    unsigned long length = 0;
+    int err = tjCompress2(encoder, rgb.data(), 416, 0, 416, TJPF_RGB, &jpeg, &length, TJSAMP_420, 80, 0);
+    tjDestroy(encoder);
+    Frame f;
+    if (!err) f.jpeg.assign(jpeg, jpeg + length);
+    tjFree(jpeg);
+    det.detect(f);
+    return det.lastDecodedW() == 416 && det.lastTiming().inferMs > 0;
+}
 #endif
 
 int main(int argc, char** argv) {
@@ -51,6 +95,16 @@ int main(int argc, char** argv) {
     NcnnDetector det(dopt);
     if (!det.ok()) return 1;
 #ifdef HAVE_SONY_CAMERA
+    if (argc == 2 && std::string(argv[1]) == "--self-test") return selfTest(det) ? 0 : 20;
+    if (argc == 2 && std::string(argv[1]) == "--mobile") {
+        char usb = probeUsb();
+        if (send(3, &usb, 1, MSG_DONTWAIT | MSG_NOSIGNAL) != 1) return 1;
+        SonyCameraOptions options;
+        options.singleSession = true;
+        SonyCamera camera(options);
+        if (!camera.connect()) return 21;
+        return runMobile(camera, det, det.lastTiming(), 3, 4);
+    }
     SonyCamera cam;
     if (!cam.connect()) { std::fprintf(stderr, "连接相机失败\n"); return 1; }
     Config cfg;

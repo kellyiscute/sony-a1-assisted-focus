@@ -20,6 +20,13 @@ Dec 21, 2026 · @Kelly（初版）；同日云端会话更新（启动包、检�
 
 ## 当前状态
 
+### 2026-12-22 · Android 前台 MVP（优先于下方旧命令行说明）
+
+- [x] 电脑端用实际 `headers/`、`linux_x86_64/`、`linux_arm_v8/` 编译链接，修正 ARM `char` 符号问题。下方“缺主库和头文件”是早期状态；本地有这些私有文件，未进 Git 或 APK。仍未见配套 RemoteCli、文档。
+- [x] 已接通 Android、Shizuku root UserService、离线安装、`af_assist --mobile`、同一 JPEG 取景、帧耗时、暂停确认和失联保护。详见 [Android 说明](android/README.md)。主机及非特权 ARM64 QEMU 测试通过，不等于手机验证。
+- [x] 小米 17 Android 16 已安装 0.1.1。该机提供 Shizuku API 的是 Sui，无独立管理器包；恢复官方 Provider 自动初始化后，实测 App 普通 UID、`app.alphafocus:camera` root UID、`libafbridge.so` 加载成功。未验证实际挂载和 USB。
+- [ ] 真机从下方 1、2、4、6 开始验收；通过 App 探测与安装，不要执行旧的提权脚本。任务 8、10 的软件路径已完成，待验证真实帧率和交还机身控制。App 不设 PC 优先、不按 S1；断线终止会话，手动重连，默认只取景。不要把 SDK 成功返回、程序的瞄准十字或桌面测试当成机身已跟焦。
+
 ### 云端会话已完成（x86_64 上编译并测试，未在手机上跑过）
 
 - 代码拆分：`src/af_core.hpp`（数据结构、接口、`Config`、`TargetTracker`、`run`，与 SDK 无关）、`src/af_assist.cpp`（主程序，`-DSTUB` 回归测试保留）。`run()` 增加了 `stop` / `paused` 两个可选开关，供任务 10 使用。
