@@ -4,3 +4,11 @@ third_party/ncnn-20261020/
 third_party/ncnn-build/
 third_party/ncnn-install/
 *.o
+.gradle/
+.cxx/
+local.properties
+*.jks
+*.keystore
+models/oiv7_416.ncnn.*
+models/mdv6_416.ncnn.*
+models/yolo11s_416.ncnn.*
