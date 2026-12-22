@@ -28,7 +28,7 @@ public final class MainActivity extends Activity {
     private ScrollView setup;
     private RadioGroup models;
     private WildlifeModel selected;
-    private boolean useGpu;
+    private boolean useGpu, autoCapture;
     private final Runnable gpuTick = new Runnable() {
         @Override public void run() {
             idle();
@@ -40,7 +40,7 @@ public final class MainActivity extends Activity {
         inference.removeCallbacks(gpuTick);
         gpuTick.run();
     };
-    private Button primary, stop;
+    private Button primary, stop, snap;
     private Drawable buttonBackground;
     private Bar progressBar;
     private Finder finder;
@@ -79,6 +79,7 @@ public final class MainActivity extends Activity {
         selected = WildlifeModel.find(getPreferences(MODE_PRIVATE).getString("model", ""));
         if (selected == null) selected = WildlifeModel.YOLO11;
         useGpu = getPreferences(MODE_PRIVATE).getBoolean("gpu", false);
+        autoCapture = getPreferences(MODE_PRIVATE).getBoolean("autoCapture", false);
         layout();
         Gpu.observe(gpuChanged);
         Gpu.select(this, useGpu ? selected : null);
@@ -228,7 +229,7 @@ public final class MainActivity extends Activity {
                     .anyMatch(device -> device.getVendorId() == 0x054c);
             status((sony ? "已发现 Sony USB" : "系统未报告 Sony USB") + " · 正在尝试 SDK 连接");
         }
-        try { session = new Session(this, useGpu, link); }
+        try { session = new Session(this, useGpu, link, autoCapture); }
         catch (IOException e) { status("无法创建本地通信通道"); return; }
         title.setText((useGpu ? "GPU · Vulkan" : "CPU") + (link.network ? " · Wi-Fi" : "") + "   /   " + selected.title);
         setup.setVisibility(View.GONE);
@@ -238,6 +239,9 @@ public final class MainActivity extends Activity {
         stop.setText("停止并断开");
         stop.setVisibility(View.VISIBLE);
         stop.setEnabled(true);
+        snap.setText(autoCapture ? "预拍 · 自动开" : "预拍");
+        snap.setVisibility(View.VISIBLE);
+        snap.setEnabled(true);
         mode(false, false);
         session.start(service, selected);
     }
@@ -275,6 +279,7 @@ public final class MainActivity extends Activity {
         setup.setVisibility(View.VISIBLE);
         for (int i = 0; i < models.getChildCount(); i++) models.getChildAt(i).setEnabled(!busy);
         finder.setVisibility(View.GONE);
+        snap.setVisibility(View.GONE);
         Gpu.State gpu = useGpu ? Gpu.state() : Gpu.State.OFF;
         boolean preparing = gpu == Gpu.State.PREPARING;
         stop.setText("取消 GPU 准备");
@@ -303,11 +308,34 @@ public final class MainActivity extends Activity {
                 Gpu.describe() + "\n可随时取消，或切回 CPU");
         guide.setText(installed ?
                 (CameraLink.prefs(this).getBoolean("network", false) ? "Wi-Fi · PTP-IP · PC 遥控模式" : "USB 数据线直连 · PC 遥控模式") +
-                "\nAF-C · 跟踪：定点 · 动物眼部识别\n\n默认仅取景。切到后台或锁屏即断开。" :
+                "\nAF-C · 跟踪：定点 · 动物眼部识别\n\n默认仅取景。切到后台或锁屏即断开。" +
+                "\n取景中按「预拍」或音量键，保存前 2 秒 + 后 1 秒的取景画面到相册 DCIM/AlphaFocus。" :
                 "请先授权 Sui 或 root 模式 Shizuku。\n\n首次安装或升级后，请选择本人获授权的 Sony SDK 目录 linux_arm_v8，包含 CrAdapter。无需联网，旧环境保留。");
     }
 
     void status(String text) { status.setText(text); }
+
+    /** 预拍状态（主线程）。保存完成时另弹一个提示，免得被后续状态覆盖后看不到。 */
+    void captured(String text) {
+        if (isDestroyed()) return;
+        status(text);
+        if (text.startsWith("预拍已保存") || text.startsWith("手机剩余空间不足"))
+            Toast.makeText(this, text, Toast.LENGTH_LONG).show();
+    }
+
+    @Override public boolean onKeyDown(int code, KeyEvent event) {
+        if (session != null && (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            if (event.getRepeatCount() == 0) session.capture("音量键");
+            return true;    // 取景中音量键只用来预拍，不调音量
+        }
+        return super.onKeyDown(code, event);
+    }
+
+    @Override public boolean onKeyUp(int code, KeyEvent event) {
+        if (session != null && (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN))
+            return true;
+        return super.onKeyUp(code, event);
+    }
     void fingerprint(String print) {
         android.content.SharedPreferences prefs = CameraLink.prefs(this);
         if (!prefs.getString("fingerprint", "").isEmpty()) return;
@@ -356,6 +384,7 @@ public final class MainActivity extends Activity {
         finder.display(null, false);
         primary.setEnabled(false);
         stop.setEnabled(false);
+        snap.setEnabled(false);
     }
     void finished(Session done, String message) {
         if (session != done) return;
@@ -485,6 +514,24 @@ public final class MainActivity extends Activity {
             if (useGpu) Gpu.select(this, selected);
         });
         options.addView(models);
+        TextView captureHeading = label(16, AMBER);
+        captureHeading.setText("取景预拍 · 自动记住选择");
+        options.addView(captureHeading);
+        CheckBox auto = new CheckBox(this);
+        auto.setText("检测到跟随的动物突然动作时自动预拍\n只在「开始辅助」后生效；相机快速摇动也可能触发，每次至少间隔 4 秒");
+        auto.setTextSize(15);
+        auto.setTextColor(0xfff2f6f7);
+        auto.setButtonTintList(android.content.res.ColorStateList.valueOf(AMBER));
+        auto.setPadding(dp(8), dp(10), dp(4), dp(10));
+        auto.setChecked(autoCapture);
+        auto.setOnCheckedChangeListener((view, checked) -> {
+            autoCapture = checked;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("autoCapture", checked).apply();
+        });
+        options.addView(auto);
+        TextView captureHint = label(14, 0xffacbec4);
+        captureHint.setText("预拍保存的是取景画面（约 1024 像素宽），不是机身拍的照片；每段约 90 张 JPEG，约 10–25 MB。");
+        options.addView(captureHint);
         TextView hint = label(14, 0xffacbec4);
         hint.setText("自动记住选择。所有动物均可选点，不优先某个物种。动物框不是眼睛位置。");
         options.addView(hint);
@@ -506,6 +553,11 @@ public final class MainActivity extends Activity {
         buttonBackground = primary.getBackground();
         progressBar = new Bar(dp(4), dp(6), dp(4));
         actions.addView(primary, new LinearLayout.LayoutParams(0, dp(58), 1));
+        snap = new Button(this);
+        snap.setText("预拍");
+        snap.setOnClickListener(v -> { if (session != null) session.capture("按钮"); });
+        snap.setVisibility(View.GONE);
+        actions.addView(snap, new LinearLayout.LayoutParams(-2, dp(58)));
         stop = new Button(this);
         stop.setText("停止并断开");
         stop.setOnClickListener(v -> {

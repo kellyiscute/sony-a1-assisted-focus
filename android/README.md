@@ -41,6 +41,10 @@
 - **访问认证**：开启时填写机身「访问认证信息」里的用户名和密码。第一次成功连接时记住 SSH 指纹，以后指纹变化会拒绝连接（错误 24），可在首页清除。用户名和密码保存在本 App 的私有设置里，只通过 Binder 传给 root 服务，再以环境变量交给 Ubuntu 内程序，不出现在命令行参数里。
 - 首次连接最多等 30 秒，用于机身确认配对；Wi-Fi 模式下等待首帧最多 50 秒，取景超过 1.5 秒无新画面就断开（USB 为 0.9 秒）。
 
+## 取景预拍
+
+实现全在 Android 端：`Session` 的取景线程把每帧原始 JPEG 交给 `PreCapture`。`PreBuffer` 在内存中保留最近 2 秒（最多 150 帧、64 MB），触发后再收 1 秒，交给单独的低优先级线程，经 MediaStore 写到 `DCIM/AlphaFocus/AF_时间/`（Android 10 起写自己的图片无需存储权限）。自动触发由 `MotionTrigger` 根据帧头里的目标框判断，只有开启辅助时帧头才带目标框。`PreBuffer` 和 `MotionTrigger` 不依赖 Android，可用 `bash tests/java/run.sh` 在电脑上测试。用户说明见[仓库首页](../README.md#取景预拍开发中尚未真机验证)。
+
 ## 首次安装
 
 1. 将 APK 及自己合法取得的 `sdk/linux_arm_v8/` **整个目录**私下复制到手机本地，例如 `Documents/linux_arm_v8`。选择子目录而不是存储根目录。不要把私有库发到仓库或对话。目录必须包含 `libCr_Core.so`、`libmonitor_protocol.so`、`libmonitor_protocol_pf.so`，以及 `CrAdapter/` 下的 `libCr_PTP_USB.so`、`libCr_PTP_IP.so`、`libusb-1.0.so`、`libssh2.so`。版本由构建时七个文件的 SHA-256 精确限定，不是任选一个 ARM SDK。

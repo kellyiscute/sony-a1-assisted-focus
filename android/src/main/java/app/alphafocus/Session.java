@@ -12,6 +12,7 @@ final class Session {
     private final ParcelFileDescriptor[] preview;
     private final ParcelFileDescriptor[] gpu;
     private final CameraLink link;
+    private final PreCapture capture;
     private final AtomicReference<Finder.Frame> latest = new AtomicReference<>();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final long started = SystemClock.uptimeMillis();
@@ -19,9 +20,10 @@ final class Session {
     private boolean active, waiting, stopped;
     private String stopMessage;
 
-    Session(MainActivity ui, boolean useGpu, CameraLink link) throws IOException {
+    Session(MainActivity ui, boolean useGpu, CameraLink link, boolean autoCapture) throws IOException {
         this.ui = ui;
         this.link = link;
+        this.capture = new PreCapture(ui.getContentResolver(), autoCapture, ui::captured);
         ParcelFileDescriptor[] sockets = null;
         try {
             sockets = ParcelFileDescriptor.createSocketPair();
@@ -54,10 +56,16 @@ final class Session {
         new Thread(() -> {
             try (DataInputStream in = new DataInputStream(new BufferedInputStream(
                     new ParcelFileDescriptor.AutoCloseInputStream(preview[0])))) {
-                while (true) latest.set(new Finder.Frame(in));
+                while (true) {
+                    Finder.Frame frame = new Finder.Frame(in);
+                    capture.add(frame);
+                    latest.set(frame);
+                }
             } catch (EOFException ignored) {
             } catch (IOException e) {
                 main.post(() -> stop("取景通道中断"));
+            } finally {
+                capture.finish();      // 正在收集的预拍按已有帧保存
             }
         }, "jpeg").start();
         new Thread(() -> {
@@ -122,6 +130,13 @@ final class Session {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /** 手动预拍（按钮 / 音量键）。 */
+    void capture(String why) {
+        if (stopped) return;
+        if (lastFrame == 0) { ui.captured("还没有画面，收到首帧后才能预拍"); return; }
+        capture.trigger(why);
     }
 
     void toggle() {
