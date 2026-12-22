@@ -122,3 +122,26 @@ java -cp build/check app.alphafocus.CheckPayload android/build/outputs/apk/debug
 - 普通 Java Activity 只在前台持有会话，不开后台常驻服务。只通过 Shizuku root UserService；Binder 只接收固定操作和描述符。子进程新建私有挂载空间、只读映射 proc/sys，映射 null、urandom 和实际运行时的 USB 总线，进入真 chroot 并限制能力。进程结束由内核回收挂载。**chroot 不是安全沙箱**，只可使用自己可信的签名 APK 和 SDK。
 - `af_assist --mobile` 默认暂停；只在开启辅助时解码并推理。控制和预览用两对已连接 Unix socket，确认与心跳不排在大图后。一次发送中的 JPEG 外只保留一个最新待发帧；界面也只取最新解码结果。心跳 250 ms，超过 1.5 s 无心跳停止控制；500 ms 过期帧不发 AF，取景过期约 900 ms 时 UI 清空并断开。前台断开控制后等待约 3.5 s，再强制结束卡住的 SDK。未发 S1，故无需释放模拟半按。
 - 取帧、解码、推理（含预处理）、AF 调用是本进程分段耗时，不含传感器曝光和机身执行。`fps` 是处理帧率；丢预览为发送端覆盖次数，不是 USB 丢帧。默认 CPU 4 线程；用 `detect_jpeg -t 2/4/6` 分别测同一批真实 JPEG，记录温度和降频。用另一设备同时拍摄入画和机身响应来量端到端。目标：≥10 fps、移点 ≤0.5 秒、空场零指令、半秒遮挡不跳、30 分钟稳定。以上均待真机测量。
+
+## 用 GitHub Actions 构建
+
+`.github/workflows/android.yml` 分两个 job：
+
+- **checks**：每次推送和 PR 都跑，不需要 SDK。包括 `test_tracker`、`af_assist_stub`、`test_mobile`，以及 `tests/java` 里的预拍逻辑测试。
+- **apk**：按上文「开发与复验」的步骤构建 `AlphaFocus-debug.apk`，并用 `CheckPayload` 核对包里没有 SDK 文件。构建结果在该次运行页面的 Artifacts 里，保留 14 天。没配置 SDK 时这个 job 会跳过，显示一条提示，不算失败。
+
+APK 构建需要 Sony SDK。SDK 放在**单独的私有仓库**里，本仓库仍然不含 SDK。放到 GitHub 上是否符合 Sony 的许可，请自行确认。只需配置一次：
+
+1. **建 SDK 仓库**：新建一个私有仓库，例如 `alphafocus-crsdk`。在仓库根目录放 `headers/`（含 `CameraRemote_SDK.h`）和整个 `linux_arm_v8/`，保留里面的 `CrAdapter/`。网页上传单个文件不能超过 25 MB；超过时改用 git 推送。
+2. **建只读 token**：GitHub「Settings → Developer settings → Fine-grained personal access tokens」，Repository access 只选这个 SDK 仓库，权限 Contents 设为 Read-only，并设好过期时间。
+3. **在本仓库填配置**：「Settings → Secrets and variables → Actions」。
+   - Secrets 页加 `SDK_REPO_TOKEN`，值为上一步的 token。
+   - Variables 页加 `SDK_REPO`，值为 `你的用户名/alphafocus-crsdk`。
+4. **运行**：在 Actions 页选「Android APK → Run workflow」；推送到 main 或在 PR 上推送也会自动运行。首次构建要转换模型、编译 ncnn Vulkan，较慢；之后这两步走缓存。
+5. **安装**：在手机浏览器登录 GitHub，打开那次运行，下载 Artifacts 里的 zip，解压后安装 APK。
+
+注意事项：
+
+- **签名不同**：这是 debug 包，签名和本机签的试用版不同。第一次装要先卸载试用版，然后重新选择 `linux_arm_v8` 目录。
+- **签名变化**：之后各次构建通过缓存沿用同一把 debug 密钥，可以直接覆盖安装。缓存连续 7 天没用会被清掉，签名会变，又得卸载重装。每次运行摘要里会列出签名证书的 SHA-256，可以用来对比。
+- **SDK 只在构建时用**：SDK 只在构建时检出到工作目录的 `sdk/`，构建结束即删除，不进缓存，也不进产物。

@@ -66,6 +66,6 @@ bash setup/build-arm64.sh
 gradle -p android assembleDebug lintDebug
 ```
 
-调试包位于 `android/build/outputs/apk/debug/AlphaFocus-debug.apk`。实际试用请改用 `assembleRelease`，再用 `apksigner` 在本机签名。只给可信应用授予 root 权限；请勿上传 SDK、签名密钥或分发试用包。
+调试包位于 `android/build/outputs/apk/debug/AlphaFocus-debug.apk`。也可以用 GitHub Actions 构建调试包，见 [Android 说明](android/README.md#用-github-actions-构建)。实际试用请改用 `assembleRelease`，再用 `apksigner` 在本机签名。只给可信应用授予 root 权限；请勿上传 SDK、签名密钥或分发试用包。
 
 实现细节：[目标选择与跟踪](src/af_core.hpp) · [取景与辅助控制](src/mobile_session.cpp) · [相机通信](src/sony_camera.cpp) · [早期实验记录](HANDOFF.md)
