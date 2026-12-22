@@ -1,0 +1,220 @@
+# 构建 AlphaFocus debug APK
+#
+# checks：不需要 SDK 的离线测试，每次推送和 PR 都跑。
+# apk：需要索尼 Camera Remote SDK。SDK 放在一个单独的私有仓库里（根目录有 headers/ 和 linux_arm_v8/），
+#      用只读 token 检出到 sdk/（已在 .gitignore 中），构建完不上传、不缓存。
+#      没有配置时本 job 跳过，不算失败。配置方法见 android/README.md「用 GitHub Actions 构建」。
+#
+# 产物 AlphaFocus-debug.apk 不含 SDK 文件（CheckPayload 会核对），作为 Actions 产物保留 14 天。
+name: Android APK
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: 跟踪与会话逻辑测试（C++）
+        run: |
+          mkdir -p build/ci
+          g++ -std=c++17 -O1 -Isrc tests/test_tracker.cpp -o build/ci/test_tracker
+          g++ -std=c++17 -O1 -DSTUB -Isrc src/af_assist.cpp -o build/ci/af_assist_stub
+          g++ -std=c++17 -O1 -Isrc tests/test_mobile.cpp src/mobile_session.cpp -pthread -o build/ci/test_mobile
+          build/ci/test_tracker
+          build/ci/af_assist_stub | tail -1
+          timeout 300 build/ci/test_mobile
+      - name: 预拍逻辑测试（Java）
+        run: |
+          if [ -f tests/java/run.sh ]; then bash tests/java/run.sh
+          else echo "没有 tests/java，跳过"; fi
+
+  apk:
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    # 只在本仓库的分支上跑（fork 的 PR 拿不到 secret）
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    env:
+      SDK_REPO: ${{ vars.SDK_REPO }}
+      JOBS: "4"
+    steps:
+      - name: 检查 SDK 配置
+        id: config
+        env:
+          TOKEN: ${{ secrets.SDK_REPO_TOKEN }}
+        run: |
+          if [ -z "$SDK_REPO" ] || [ -z "$TOKEN" ]; then
+            echo "::notice::没有配置变量 SDK_REPO 或 secret SDK_REPO_TOKEN，跳过 APK 构建。见 android/README.md。"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.config.outputs.ready == 'true'
+        with:
+          persist-credentials: false
+
+      - name: 检出私有 SDK
+        if: steps.config.outputs.ready == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.SDK_REPO }}
+          token: ${{ secrets.SDK_REPO_TOKEN }}
+          path: sdk
+          persist-credentials: false
+
+      - name: 核对 SDK 目录结构
+        if: steps.config.outputs.ready == 'true'
+        run: |
+          missing=0
+          for f in headers/CameraRemote_SDK.h linux_arm_v8/libCr_Core.so linux_arm_v8/libmonitor_protocol.so \
+                   linux_arm_v8/libmonitor_protocol_pf.so linux_arm_v8/CrAdapter/libCr_PTP_IP.so \
+                   linux_arm_v8/CrAdapter/libCr_PTP_USB.so linux_arm_v8/CrAdapter/libusb-1.0.so \
+                   linux_arm_v8/CrAdapter/libssh2.so; do
+            if [ ! -f "sdk/$f" ]; then echo "::error::SDK 仓库缺少 $f"; missing=1; fi
+          done
+          exit $missing
+
+      - name: 安装构建工具
+        if: steps.config.outputs.ready == 'true'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ninja-build clang lld bubblewrap pkg-config
+          # Ubuntu 24.04 默认禁止非特权用户命名空间，模型转换用的 bubblewrap 需要它
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
+      - uses: actions/setup-java@v4
+        if: steps.config.outputs.ready == 'true'
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Android SDK / NDK
+        if: steps.config.outputs.ready == 'true'
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1" > /dev/null
+
+      - uses: gradle/actions/setup-gradle@v4
+        if: steps.config.outputs.ready == 'true'
+        with:
+          gradle-version: "9.8.1"
+
+      # ---- 公开依赖：都按固定 SHA-256 下载，结果缓存 ----
+      - name: 缓存备选模型
+        if: steps.config.outputs.ready == 'true'
+        id: models
+        uses: actions/cache@v4
+        with:
+          path: |
+            models/oiv7_416.ncnn.*
+            models/mdv6_416.ncnn.*
+            models/yolo11s_416.ncnn.*
+          key: models-${{ hashFiles('setup/models.sha256', 'setup/convert-models.py', 'setup/convert-models.sh') }}
+
+      - uses: astral-sh/setup-uv@v6
+        if: steps.config.outputs.ready == 'true' && steps.models.outputs.cache-hit != 'true'
+
+      - name: 转换备选模型
+        if: steps.config.outputs.ready == 'true' && steps.models.outputs.cache-hit != 'true'
+        run: |
+          export MODEL_VENV="$PWD/build/converter"
+          uv venv --python 3.11 "$MODEL_VENV"
+          uv pip install --python "$MODEL_VENV/bin/python" --only-binary :all: \
+            torch==2.9.1+cpu torchvision==0.24.1+cpu --index https://download.pytorch.org/whl/cpu
+          uv pip install --python "$MODEL_VENV/bin/python" --only-binary :all: ultralytics==8.4.251 pnnx==20261020
+          bash setup/convert-models.sh
+
+      - name: 缓存 Ubuntu arm64 依赖包
+        if: steps.config.outputs.ready == 'true'
+        uses: actions/cache@v4
+        with:
+          path: build/noble/*.deb
+          key: noble-${{ hashFiles('setup/noble-arm64.lock') }}
+
+      - name: 缓存 Android GPU 库
+        if: steps.config.outputs.ready == 'true'
+        id: gpu
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/gpu/install
+            build/gpu/turbo/libturbojpeg.a
+            build/gpu/libjpeg-turbo-3.1.2
+            build/mobile/assets/licenses
+          key: gpu-${{ hashFiles('setup/build-vulkan.sh', 'third_party/ncnn-20261020.tar.gz') }}
+
+      - name: 编译 Android GPU 库（ncnn Vulkan）
+        if: steps.config.outputs.ready == 'true' && steps.gpu.outputs.cache-hit != 'true'
+        run: bash setup/build-vulkan.sh
+
+      # ---- 需要 SDK 的部分 ----
+      - name: 编译 Ubuntu 内程序并打包运行环境
+        if: steps.config.outputs.ready == 'true'
+        run: SONY_SDK_DIR="$PWD/sdk" bash setup/build-arm64.sh
+
+      # debug 签名：用缓存保持同一把 debug 密钥，后续构建才能覆盖安装。
+      # 缓存 7 天不用会被清掉，之后签名会变，需要先卸载旧包（要重新导入 SDK 目录）。
+      - name: 恢复 debug 签名密钥
+        if: steps.config.outputs.ready == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: android-debug-keystore-v1
+
+      - name: Gradle assembleDebug + lint
+        if: steps.config.outputs.ready == 'true'
+        run: gradle -p android assembleDebug lintDebug
+
+      - name: 核对 APK 内容（不含 SDK 文件）
+        if: steps.config.outputs.ready == 'true'
+        run: |
+          mkdir -p build/check
+          javac -d build/check tests/CheckPayload.java android/src/main/java/app/alphafocus/Entry.java \
+            build/mobile/java/app/alphafocus/Payload.java
+          java -cp build/check app.alphafocus.CheckPayload android/build/outputs/apk/debug/AlphaFocus-debug.apk \
+            "$(mktemp -d)" "$PWD/sdk/linux_arm_v8"
+          echo "debug 签名证书 SHA-256：" >> "$GITHUB_STEP_SUMMARY"
+          keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey \
+            | grep "SHA256:" >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: 删除 SDK
+        if: always() && steps.config.outputs.ready == 'true'
+        run: rm -rf sdk build/arm
+
+      - uses: actions/upload-artifact@v4
+        if: steps.config.outputs.ready == 'true'
+        with:
+          name: AlphaFocus-debug-${{ github.sha }}
+          path: android/build/outputs/apk/debug/AlphaFocus-debug.apk
+          retention-days: 14
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: failure() && steps.config.outputs.ready == 'true'
+        with:
+          name: lint-report-${{ github.sha }}
+          path: android/build/reports/lint-results-debug.*
+          retention-days: 7
+          if-no-files-found: ignore
