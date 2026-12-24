@@ -9,6 +9,7 @@
 ![version](https://img.shields.io/badge/version-0.4.1-blue)
 ![platform](https://img.shields.io/badge/platform-Android%2012%2B%20(root)-3ddc84)
 ![camera](https://img.shields.io/badge/camera-Sony%20%CE%B11%20(ILCE--1)-black)
+![license](https://img.shields.io/badge/license-GPL--3.0-blue)
 ![status](https://img.shields.io/badge/status-experimental-orange)
 
 </div>
@@ -193,7 +194,7 @@ third_party/      固定版本的 ncnn 源码
 
 ## 许可与第三方声明
 
-本项目还没有添加许可证文件。在添加之前，作者保留所有权利。
+AlphaFocus 是自由软件，采用 [GNU 通用公共许可证 v3.0（GPL-3.0）](LICENSE)。你可以按该许可证的条款再分发和修改本项目。本项目不提供任何担保。
 
 自带和下载的组件各自适用自己的条款：
 
