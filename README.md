@@ -1,80 +1,222 @@
-# AlphaFocus · 索尼 α1 随行助手
+<div align="center">
 
-拍野生动物时，α1 有时会对焦在前景的枝叶上。AlphaFocus 通过 USB 读取相机实时画面，在手机上检测、跟踪动物，把对焦区域移到目标身上。**手机选点，α1 负责眼部识别和合焦。助手不会模拟半按或触发快门。**
+# AlphaFocus
 
-**当前版本：0.4.1 试用版**。已有签名试用包，支持在手机上离线切换四种动物检测模型，可选择 **CPU（默认）或 GPU（Android Vulkan）** 推理，并可选择 **USB（默认）或 Wi-Fi · PTP-IP** 连接相机。GPU 版和 Wi-Fi 连接都尚未在小米 17 + α1 实拍中验证。
+**On-device wildlife detection that steers the Sony α1's focus point from an Android phone**
 
-**0.1.1 实测**：Kelly 用已 root 的小米 17（Android 16）直连 Sony α1（ILCE-1），仅取景约 **30 fps**，开启辅助后约 **13 fps**，并确认机身自动对焦正常。这些数据只适用于当时的组合，不能推算新版帧率、端到端延迟或长时间运行的稳定性。
+English · [简体中文](README.zh-CN.md)
 
-## 出发前准备
+![version](https://img.shields.io/badge/version-0.4.1-blue)
+![platform](https://img.shields.io/badge/platform-Android%2012%2B%20(root)-3ddc84)
+![camera](https://img.shields.io/badge/camera-Sony%20%CE%B11%20(ILCE--1)-black)
+![status](https://img.shields.io/badge/status-experimental-orange)
 
-- **相机和线材**：Sony α1、支持数据传输的 USB-C 线，手机作为 OTG 主机。
-- **手机**：已 root 的小米 17。通过 root 启动 Shizuku 13+；如果已有 Sui 提供 Shizuku API 13+，无需另装管理器。ADB 或无线调试模式不适用。
-- **软件**：可信的签名 APK（可[从源码构建](#从源码构建)）和自行向 Sony 申请的 Camera Remote SDK（CrSDK）。仓库和 APK 都不含 Sony SDK。将 `linux_arm_v8/` 整个目录私下复制到手机本地，保留 `CrAdapter/`。导入时会核对 7 个库的 SHA-256，必须与构建 APK 时的版本一致。
+</div>
 
-APK 内置最小 Ubuntu 24.04 arm64 运行环境。Android 负责界面和授权，Shizuku 的 root 服务启动 Ubuntu chroot，CrSDK 在其中与相机通信并发出对焦指令。检测模型默认用 chroot 里的 ncnn CPU 推理；选 GPU 时改由 APK 内的 Android 原生 ncnn Vulkan 推理。手机无需另装 Ubuntu，拍摄时无需联网。
+When you shoot wildlife through grass and branches, the camera often focuses on the foreground. AlphaFocus reads the α1's live view on a rooted Android phone, finds and tracks animals with a local detection model, and moves the camera's AF area onto the target.
 
-## 安装 0.4.1 与第一次试拍
+**The phone only picks where to focus. The α1 still does eye detection and focusing. AlphaFocus never half-presses or fires the shutter.**
 
-建议安装前预留 **400 MB**，导入时至少要有 160 MB 可用空间。从 0.2.0 升级时，先「停止并断开」，确认原 `linux_arm_v8/` 目录还在，用同签名 APK 覆盖安装（版本码升到 5），不必卸载。从 0.3.x 升级同样要重选一次（0.4.1 改了 Ubuntu 内的程序和模型）。升级后需**重新选择一次 SDK 目录**。
+> [!WARNING]
+> This is experimental software for personal testing. It needs root, runs a Linux chroot on your phone, and controls your camera over USB or Wi-Fi. Do not use it for a shot you cannot afford to miss.
 
-1. **先不接相机。** 安装 APK，打开「α1 随行助手」，在 Sui 或 Shizuku 弹窗中授权。点「选择 linux_arm_v8 文件夹」，等 Ubuntu 和四个模型自检通过。
-2. **配置机身。** 选照片模式、USB「PC 遥控」，开启实时取景。建议用 AF-C、「跟踪：定点」和动物眼部识别。退出其他遥控或导图应用，再用 USB 直连。
-3. **先看画面。** 在首页选推理设备（默认 CPU）和模型（默认 YOLO11n），点「连接相机 · 仅取景」。核对顶部的模型名，确认画面连续更新约 30 秒。此时手机不发对焦指令。
-4. **再试移点。** 在另一块屏幕上播放动物视频，将相机对准屏幕，点「开始辅助」。黄框是手机选中的动物，十字是建议对焦点，**不是机身合焦确认**。观察机身实际对焦位置是否跟着动物移动；方向不对就暂停。
+## Contents
 
-**需要接手时**，点「暂停辅助」，等确认后手机停止发送新指令，保留取景；已经发给 SDK 的指令无法撤回。要交还机身控制，点「停止并断开」。切到后台、锁屏或断线都会结束会话，手动重连后仍从仅取景开始。手机无响应时先拔线，改用机身操作。
+- [Features](#features)
+- [How it works](#how-it-works)
+- [Requirements](#requirements)
+- [Getting started](#getting-started)
+- [Detection models](#detection-models)
+- [Live-view pre-capture](#live-view-pre-capture)
+- [Building from source](#building-from-source)
+- [Project layout](#project-layout)
+- [Status and roadmap](#status-and-roadmap)
+- [Contributing](#contributing)
+- [License and third-party notices](#license-and-third-party-notices)
 
-遇到授权失败、SDK 校验不通过或没有画面，见 [Android 现场排查](android/README.md#现场排查)。
+## Features
 
-## 用 GPU 推理
+- **Fully offline.** Detection, tracking and camera control all run on the phone. No network is needed in the field.
+- **Two inference backends.** ncnn on the CPU (default), or ncnn with Vulkan on the GPU through the Android NDK.
+- **Four switchable models.** YOLO11n, YOLO11s, YOLOv8n Open Images V7 (has cheetah, leopard and lion labels) and MegaDetector V6.
+- **USB or Wi-Fi.** Connect over USB-C, or over Wi-Fi with PTP-IP, including access authentication and SSH fingerprint pinning.
+- **Stable target tracking.** It prefers the animal it is already following and survives short occlusions. When it has to pick a new target, it weighs size, distance from the centre and score.
+- **Safe controls.**
+  - Every session starts in view-only mode. The phone sends AF commands only after you tap *Start assist* (开始辅助), and one tap pauses them.
+  - Commands stop if heartbeats stop. Frames older than 500 ms never move the AF point.
+- **Live-view pre-capture (experimental).** Save the 2 s before and 1 s after a trigger as a JPEG sequence in the phone's gallery. Trigger it by hand or automatically when the tracked animal suddenly moves.
+- **Self-contained APK.** The APK ships a minimal Ubuntu 24.04 arm64 runtime, so you do not need Termux, BusyBox or a separate Linux install.
 
-首页「推理设备」选 **GPU · Vulkan** 后，App 会在后台自动加载并预热选中的模型（某个模型第一次准备在小米 17 上要 20–31 秒，之后用着色器缓存约半秒；黄色主按钮会变成灰底黄色的进度条，界面显示已用时间、当前步骤和基于上次实测的预计时间，可随时取消），准备完再连线即可。可以提前打开 App 等它准备好，**启动延时不用在意**。准备期间不能开始会话，可随时点回 CPU；GPU 失败会明确提示并让你切回 CPU，不会悄悄用 CPU 冒充 GPU。细节见 [Android 使用说明](android/README.md#推理设备cpu-与-gpu)。
+## How it works
 
-在小米 17（Adreno 840）上以普通权限、只用公开图片做的 YOLO11n 离线重放（同一张 1024×768 JPEG，按 30 fps 节奏，每轮 300 秒）：CPU 前约 30 秒 13 ms/帧，之后在 13 ms 和约 160 ms 两档间跳动（p95 约 160 ms），与大核降频同时出现；GPU 两轮全程 17–19 ms/帧，p95 21 ms，没有超过 60 ms 的帧。CPU 不降频时比 GPU 快，GPU 胜在稳定。GPU 模式下 YOLO11n 仍有 2 个矩阵层和前后处理在 CPU 上。以上是重放，不是 α1 实时取景，也没有验证长时间发热。
-
-## 用 Wi-Fi（PTP-IP）连接
-
-首页「相机连接」选 **Wi-Fi · PTP-IP** 后不用插线，CrSDK 通过网络连接 α1，推理、跟踪和对焦逻辑与 USB 相同。
-
-- **推荐连法**：手机开热点，机身「网络 → PC 遥控功能」开启，连接方式选「Wi-Fi 接入点」连到手机热点，再把机身网络信息里的 IP 填进 App。IP 留空时会自动搜索，但在热点下可能找不到。相机自建 Wi-Fi（Wi-Fi Direct）时，手机系统可能不把没有互联网的 Wi-Fi 当作默认网络，导致连不上。
-- **访问认证**：机身开启访问认证时，填写机身「访问认证信息」里的用户名和密码。第一次连上后 App 会记住相机的 SSH 指纹，状态栏会显示它，请与机身核对；以后指纹不同会拒绝连接，可在首页清除。账号和密码只保存在本 App 的私有存储里。
-- **首次连接**：可能要在机身上确认配对，App 最多等 30 秒。Wi-Fi 下的实时取景帧率和延迟通常不如 USB，取景超过 1.5 秒没有新画面就会断开。
-
-## 取景预拍（开发中，尚未真机验证）
-
-α1 按快门前不会产生全尺寸照片，SDK 也拿不到，所以这里的“预拍”保存的是**取景画面**（与屏幕上看到的同一路 JPEG，约 1024 像素宽、约 30 fps），不是机身拍的照片。适合事后回看动作瞬间、留底或分享，不能替代正式照片。
-
-- **手动**：连上相机后，点底部「预拍」或按手机**音量键**（取景中音量键只用来预拍，不调音量）。保存触发前 **2 秒** + 触发后 **1 秒**，约 90 张。
-- **自动**：首页勾选「检测到跟随的动物突然动作时自动预拍」。只在「开始辅助」后生效：助手正在跟随的动物框在 0.3 秒内移动超过自身对角线的一半，或面积变化超过 1.6 倍（如起跑、展翅），就自动保存一段。稳定跟住 0.6 秒后才会触发，两次至少间隔 4 秒；框突然跳到别处视为换目标，不触发。快速摇动相机也可能误触发，阈值需实拍再调。
-- **保存位置**：相册 `DCIM/AlphaFocus/AF_日期_时间/`，原样保存取景 JPEG，不重新压缩。触发那一帧文件名带 `_T`。每段约 10–25 MB，剩余空间不足 200 MB 时不保存。收集中再次触发会被忽略；停止或断线时，正在收集的一段按已有帧保存。
-- 缓冲只在内存里（最多约 64 MB），不会一直写手机存储。
-
-## 拍猎豹时，模型能做什么？
-
-需要猎豹标签可先试 **OIV7**，只希望找到动物可试 **MegaDetector**，远处小目标多时可在 GPU 下试 **YOLO11s**。应用会记住选择。换模型要先「停止并断开」，仅暂停不够。
-
-- **YOLO11n（默认）**：沿用 0.1.1 的模型，保留 COCO 中的 10 类动物。没有猎豹标签，可能把猎豹认成其他动物，也可能漏检。
-- **YOLOv8n OIV7**：保留 109 个动物标签，含猎豹、花豹和狮子，推理可能较慢。
-- **MegaDetector V6 YOLOv10 Compact**：只用 `animal` 类选点，适合只关心动物位置、不区分物种的场景。
-- **YOLO11s（建议配合 GPU）**：与 YOLO11n 同样的 10 类动物，模型约大 3.6 倍。
-  - 小米 17 GPU 重放实测：推理均值 23 ms、p95 33 ms，含解码和后处理每帧 27 ms，按 30 fps 节奏实际约 29 fps；YOLO11n 分别为 15 ms、17 ms、19 ms 和 30 fps。
-  - 远处斑马群照片中检出 12 只，YOLO11n 为 9 只。
-  - 首次 GPU 准备约 32 秒；CPU 推理会明显更慢。
-
-**有猎豹标签不等于优先锁定猎豹。** 多只动物同框时，助手优先跟随上一只；重新选目标时，更偏向面积大、靠近画面中心、检测分数高的动物。只露出半身或被草遮挡时，各模型都可能漏检或选错目标。
-
-## 从源码构建
-
-在 Linux x86-64 上先按 [模型准备与构建说明](android/README.md#开发与复验) 配置工具链和独立的 Python 3.11 环境，再运行 `bash setup/convert-models.sh`，下载并转换两个备选模型。首次构建需联网。转换环境中不要放入私有 SDK 或签名文件。见 [模型来源与许可](models/NOTICE.md)。
-
-模型就绪后，设置 `SONY_SDK_DIR` 指向含 `headers/` 和 `linux_arm_v8/` 的私有 SDK 根目录，`ANDROID_HOME` 指向 Android SDK。在仓库根目录运行：
-
-```bash
-bash setup/build-arm64.sh
-gradle -p android assembleDebug lintDebug
+```
+ ┌──────────── Android phone (rooted) ────────────────────────────────────┐
+ │                                                                        │
+ │  AlphaFocus app (Java)          Shizuku root service                   │
+ │  ├─ UI, preview, controls  ◄──► └─ starts a private Ubuntu 24.04 chroot│
+ │  └─ optional ncnn Vulkan (GPU)       └─ af_assist (C++)                │
+ │            ▲                            ├─ Sony Camera Remote SDK      │
+ │            │  preview + target box      ├─ ncnn CPU detector           │
+ │            └────────────────────────────┤─ tracker → AF point          │
+ │                     (Unix sockets)      │                              │
+ └─────────────────────────────────────────┼──────────────────────────────┘
+                                           │ USB-C / Wi-Fi (PTP-IP)
+                                     ┌─────▼─────┐
+                                     │ Sony α1   │  eye AF + focusing
+                                     └───────────┘
 ```
 
-调试包位于 `android/build/outputs/apk/debug/AlphaFocus-debug.apk`。也可以用 GitHub Actions 构建调试包，见 [Android 说明](android/README.md#用-github-actions-构建)。实际试用请改用 `assembleRelease`，再用 `apksigner` 在本机签名。只给可信应用授予 root 权限；请勿上传 SDK、签名密钥或分发试用包。
+1. `af_assist` pulls live-view JPEGs from the camera through Sony's Camera Remote SDK (CrSDK), which only ships for Linux. This is why it runs in a chroot.
+2. Each frame is decoded and run through the selected 416×416 model. Non-animal classes are dropped.
+3. The tracker in [`src/af_core.hpp`](src/af_core.hpp) picks a target and smooths its position, then sends one AF-area command.
+4. The app receives the preview and target box over a Unix socket and draws them on screen.
 
-实现细节：[目标选择与跟踪](src/af_core.hpp) · [取景与辅助控制](src/mobile_session.cpp) · [相机通信](src/sony_camera.cpp) · [早期实验记录](HANDOFF.md)
+## Requirements
+
+| | |
+| --- | --- |
+| Camera | Sony α1 (ILCE-1), set to PC Remote, with live view on |
+| Phone | Rooted Android 12+ arm64 phone that works as a USB host (developed on a Xiaomi 17, Snapdragon 8 Elite Gen 5, Android 16) |
+| Root bridge | [Shizuku](https://shizuku.rikka.app/) 13+ started with root, or Sui. ADB and wireless-debugging mode do not work |
+| Sony SDK | The **Linux ARMv8** build of [Camera Remote SDK](https://support.d-imaging.sony.co.jp/app/sdk/en/index.html). You must obtain it from Sony yourself; it is **not** included in this repo or the APK |
+| Storage | About 400 MB free (at least 160 MB during import) |
+
+## Getting started
+
+1. **Install the APK.** No release APK is published. [Build one yourself](#building-from-source) or download a debug build from this repo's GitHub Actions.
+2. **Grant root and import the SDK.** Open *α1 随行助手*, allow it in Shizuku/Sui, then tap *Select linux_arm_v8 folder* (选择 linux_arm_v8 文件夹) and choose the SDK's `linux_arm_v8/` directory (with `CrAdapter/` inside). Wait for the Ubuntu and model self-checks to pass.
+   - The app checks the SHA-256 of all 7 SDK libraries. They must match the ones the APK was built with.
+3. **Set up the camera.** Use stills mode with USB *PC Remote* (or *Network → PC Remote* for Wi-Fi). AF-C with *Tracking: Spot* and animal eye AF is recommended. Close other tethering apps.
+4. **Check the preview first.** Pick the inference device and model, then tap *Connect · view only* (连接相机 · 仅取景). Make sure the preview updates smoothly. In this mode the phone sends no AF commands.
+5. **Then enable assist.** Point the camera at an animal (a video on another screen works) and tap *Start assist*.
+   - The yellow box is the animal the phone picked, and the crosshair is the suggested AF point. Neither confirms that the camera has focused.
+   - Watch where the camera's own AF area goes. If it goes the wrong way, tap *Pause* (暂停辅助).
+
+To hand control back, tap *Stop & disconnect* (停止并断开). Sending the app to the background, locking the screen or losing the link also ends the session.
+
+The app's interface is in Chinese; the names above are its button labels. Field troubleshooting, Wi-Fi setup and GPU details are in the [Android guide](android/README.md) (in Chinese).
+
+## Detection models
+
+| Model | Animals it tracks | Notes |
+| --- | --- | --- |
+| **YOLO11n** (default) | 10 COCO animals: bird, cat, dog, horse, sheep, cow, elephant, bear, zebra, giraffe | Fastest. No cheetah label |
+| **YOLO11s** | Same 10 classes | About 3.6× larger; recommended with GPU. On Xiaomi 17 GPU: ~27 ms/frame end to end |
+| **YOLOv8n OIV7** | [109 Open Images animal labels](src/wildlife.hpp), incl. cheetah, leopard, lion | Larger output, may be slower |
+| **MegaDetector V6** (YOLOv10 Compact) | Generic `animal` class only | Good when you only care *where* an animal is |
+
+All models take a fixed 416×416 input. To switch models, tap *Stop & disconnect* first; pausing is not enough.
+
+Even with a cheetah label, the tracker does not prefer cheetahs. With several animals in frame it stays on the current one. Any model may miss or mislabel an animal that is partly hidden.
+
+## Live-view pre-capture
+
+> Experimental, not yet tested on a real camera.
+
+The α1 does not create a full-resolution image before the shutter is pressed, and the SDK cannot get one. So pre-capture saves **live-view frames**: the same JPEG stream you see on screen, about 1024 px wide at about 30 fps. It is meant for reviewing a moment of action, not for replacing real photos.
+
+- **Manual:** while connected, tap *Pre-capture* (预拍) or press a **volume key**. During a session the volume keys only trigger pre-capture. It saves the 2 s before and the 1 s after the trigger, about 90 frames.
+- **Automatic:** enable it on the setup screen. It works only while assist is on, and fires when the tracked animal's box suddenly moves or changes size (take-off, sprint).
+  - The target must be tracked steadily for 0.6 s first, and two triggers are at least 4 s apart.
+  - Panning the camera quickly can also trigger it. The thresholds still need tuning in the field.
+- **Where it saves:** `DCIM/AlphaFocus/AF_<date>_<time>/`. Frames are stored as-is, without re-encoding, and the trigger frame's file name ends in `_T`. Each clip is about 10–25 MB. Nothing is saved when less than 200 MB is free.
+- **Memory:** frames are buffered in memory only (up to about 64 MB), so nothing is written until a trigger.
+
+## Building from source
+
+The build runs on Linux x86-64 and cross-compiles everything for arm64.
+
+**Prerequisites:** JDK 21, Gradle 9.8.1, Android SDK 36, NDK 28.2.13676358 and CMake 3.22.1. You also need clang, lld, ninja, `dpkg-deb`, Python 3.11 with [uv](https://docs.astral.sh/uv/), and bubblewrap.
+
+```bash
+# 1. Download and convert the alternative models (pinned by SHA-256; needs network once)
+bash setup/convert-models.sh
+
+# 2. Build ncnn with Vulkan for the Android GPU path
+bash setup/build-vulkan.sh
+
+# 3. Cross-compile af_assist and package the Ubuntu arm64 runtime
+export SONY_SDK_DIR=/path/to/crsdk        # contains headers/ and linux_arm_v8/
+bash setup/build-arm64.sh
+
+# 4. Build the APK
+gradle -p android assembleDebug lintDebug
+# → android/build/outputs/apk/debug/AlphaFocus-debug.apk
+```
+
+For a build you will actually use, run `assembleRelease` and sign the APK yourself with `apksigner`. See the [Android guide](android/README.md#开发与复验) for the full steps, including how the model-conversion sandbox is set up.
+
+### Tests
+
+These need neither the Sony SDK nor a camera:
+
+```bash
+g++ -std=c++17 -Isrc tests/test_tracker.cpp -o build/test_tracker && build/test_tracker
+g++ -std=c++17 -DSTUB -Isrc src/af_assist.cpp -o build/af_assist_stub && build/af_assist_stub
+g++ -std=c++17 -Isrc tests/test_mobile.cpp src/mobile_session.cpp -pthread -o build/test_mobile && build/test_mobile
+```
+
+### CI
+
+[`.github/workflows/android.yml`](.github/workflows/android.yml) runs the tests above on every push and pull request.
+
+If the repository variable `SDK_REPO` and the secret `SDK_REPO_TOKEN` are set, it also builds the debug APK:
+- It checks the SDK out from a separate **private** repository and deletes it after the build. The SDK never goes into a cache or artifact.
+- It verifies that the APK contains no SDK files, then uploads the APK as a build artifact.
+
+Setup steps are in the [Android guide](android/README.md#用-github-actions-构建).
+
+## Project layout
+
+```
+android/          Android app (Java): UI, Shizuku root service, GPU path (NDK)
+src/              C++ core
+  af_core.hpp       target selection and tracking
+  af_assist.cpp     main program running in the chroot
+  mobile_session.*  control and preview channel to the app
+  sony_camera.*     Camera Remote SDK wrapper (USB / PTP-IP)
+  ncnn_detector.*   YOLO / MegaDetector inference with ncnn
+  wildlife.hpp      animal label tables
+setup/            build, sysroot, packaging and model-conversion scripts
+models/           bundled YOLO11n weights and model notices
+tests/            tracker, session and payload tests
+tools/            offline detection and camera debugging tools
+third_party/      pinned ncnn source
+```
+
+## Status and roadmap
+
+Verified on hardware (version 0.1.1, Xiaomi 17 + α1 over USB):
+- View-only preview at about 30 fps.
+- About 13 fps with assist on.
+- The camera's own AF kept working normally.
+
+Not yet verified on hardware: GPU inference, Wi-Fi (PTP-IP), pre-capture, end-to-end latency and long-run stability.
+
+Planned:
+- [ ] Field measurements: end-to-end latency, 30-minute stability, thermal throttling
+- [ ] Support for other Sony bodies supported by the Camera Remote SDK
+
+## Contributing
+
+Issues and pull requests are welcome. Before you open a PR:
+
+- Run the SDK-free tests above. If you change `src/af_core.hpp`, run `test_tracker` and `af_assist_stub`.
+- **Never commit the Sony SDK, signing keys or APKs.** Sony's license does not allow redistributing the SDK.
+- Keep model hashes in `setup/models.sha256` unchanged unless you have re-verified the toolchain and inference results.
+
+## License and third-party notices
+
+This project does not have a license file yet, so all rights are reserved by the author until one is added.
+
+Bundled and downloaded components have their own terms:
+
+- **Sony Camera Remote SDK:** proprietary, not included. Obtain it from Sony under their license.
+- **Ultralytics YOLO11 / YOLOv8 weights:** AGPL-3.0 or an Ultralytics commercial license.
+- **MegaDetector V6:** AGPL-3.0.
+- **Open Images annotations:** CC BY 4.0.
+- **ncnn:** BSD-3-Clause. **libjpeg-turbo:** IJG / BSD.
+
+See [models/NOTICE.md](models/NOTICE.md) for details.
+
+AlphaFocus is an independent project. It is not affiliated with or endorsed by Sony. "Sony" and "α" are trademarks of Sony Group Corporation.
