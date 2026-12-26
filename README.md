@@ -27,6 +27,7 @@ When you shoot wildlife through grass and branches, the camera often focuses on 
 - [Requirements](#requirements)
 - [Getting started](#getting-started)
 - [Detection models](#detection-models)
+- [Live-view pre-capture](#live-view-pre-capture)
 - [Building from source](#building-from-source)
 - [Project layout](#project-layout)
 - [Status and roadmap](#status-and-roadmap)
@@ -43,6 +44,7 @@ When you shoot wildlife through grass and branches, the camera often focuses on 
 - **Safe controls.**
   - Every session starts in view-only mode. The phone sends AF commands only after you tap *Start assist* (开始辅助), and one tap pauses them.
   - Commands stop if heartbeats stop. Frames older than 500 ms never move the AF point.
+- **Live-view pre-capture (experimental).** Save the 2 s before and 1 s after a trigger as a JPEG sequence in the phone's gallery. Trigger it by hand or automatically when the tracked animal suddenly moves.
 - **Self-contained APK.** The APK ships a minimal Ubuntu 24.04 arm64 runtime, so you do not need Termux, BusyBox or a separate Linux install.
 
 ## How it works
@@ -106,6 +108,19 @@ The app's interface is in Chinese; the names above are its button labels. Field 
 All models take a fixed 416×416 input. To switch models, tap *Stop & disconnect* first; pausing is not enough.
 
 Even with a cheetah label, the tracker does not prefer cheetahs. With several animals in frame it stays on the current one. Any model may miss or mislabel an animal that is partly hidden.
+
+## Live-view pre-capture
+
+> Experimental, not yet tested on a real camera.
+
+The α1 does not create a full-resolution image before the shutter is pressed, and the SDK cannot get one. So pre-capture saves **live-view frames**: the same JPEG stream you see on screen, about 1024 px wide at about 30 fps. It is meant for reviewing a moment of action, not for replacing real photos.
+
+- **Manual:** while connected, tap *Pre-capture* (预拍) or press a **volume key**. During a session the volume keys only trigger pre-capture. It saves the 2 s before and the 1 s after the trigger, about 90 frames.
+- **Automatic:** enable it on the setup screen. It works only while assist is on, and fires when the tracked animal's box suddenly moves or changes size (take-off, sprint).
+  - The target must be tracked steadily for 0.6 s first, and two triggers are at least 4 s apart.
+  - Panning the camera quickly can also trigger it. The thresholds still need tuning in the field.
+- **Where it saves:** `DCIM/AlphaFocus/AF_<date>_<time>/`. Frames are stored as-is, without re-encoding, and the trigger frame's file name ends in `_T`. Each clip is about 10–25 MB. Nothing is saved when less than 200 MB is free.
+- **Memory:** frames are buffered in memory only (up to about 64 MB), so nothing is written until a trigger.
 
 ## Building from source
 
@@ -176,10 +191,9 @@ Verified on hardware (version 0.1.1, Xiaomi 17 + α1 over USB):
 - About 13 fps with assist on.
 - The camera's own AF kept working normally.
 
-Not yet verified on hardware: GPU inference, Wi-Fi (PTP-IP), end-to-end latency and long-run stability.
+Not yet verified on hardware: GPU inference, Wi-Fi (PTP-IP), pre-capture, end-to-end latency and long-run stability.
 
 Planned:
-- [ ] Live-view pre-capture: keep the last 2 s and the next 1 s of frames and save them to the gallery ([#7](https://github.com/kellyiscute/sony-a1-assisted-focus/pull/7))
 - [ ] Field measurements: end-to-end latency, 30-minute stability, thermal throttling
 - [ ] Support for other Sony bodies supported by the Camera Remote SDK
 

@@ -10,6 +10,8 @@ final class Finder extends View {
     static final class Frame {
         private final int[] fields = new int[18];
         final long time;
+        final long wall;         // 收到这一帧时的墙钟毫秒（预拍文件的拍摄时间）
+        final byte[] jpeg;       // 原始取景 JPEG，预拍直接存这份，不重新压缩
         final Bitmap image;
 
         Frame(DataInputStream in) throws IOException {
@@ -20,6 +22,8 @@ final class Finder extends View {
                 throw new IOException("预览帧格式错误");
             byte[] data = new byte[n];
             in.readFully(data);
+            wall = System.currentTimeMillis();
+            jpeg = data;
             BitmapFactory.Options options = new BitmapFactory.Options();
             options.inJustDecodeBounds = true;
             BitmapFactory.decodeByteArray(data, 0, n, options);
@@ -31,6 +35,13 @@ final class Finder extends View {
                 options.inSampleSize *= 2;
             image = BitmapFactory.decodeByteArray(data, 0, n, options);
             if (image == null) throw new IOException("JPEG 无法解码");
+        }
+
+        /** 助手正在跟随的目标框（归一化 x0,y0,x1,y1）；未开启辅助或没有目标时为 null。 */
+        float[] target() {
+            int[] f = fields;
+            if (f[9] != 1) return null;
+            return new float[]{f[12] / 10000f, f[13] / 10000f, f[14] / 10000f, f[15] / 10000f};
         }
 
         String stats(boolean active) {
