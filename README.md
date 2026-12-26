@@ -9,6 +9,7 @@ English · [简体中文](README.zh-CN.md)
 ![version](https://img.shields.io/badge/version-0.4.1-blue)
 ![platform](https://img.shields.io/badge/platform-Android%2012%2B%20(root)-3ddc84)
 ![camera](https://img.shields.io/badge/camera-Sony%20%CE%B11%20(ILCE--1)-black)
+![license](https://img.shields.io/badge/license-GPL--3.0-blue)
 ![status](https://img.shields.io/badge/status-experimental-orange)
 
 </div>
@@ -207,7 +208,7 @@ Issues and pull requests are welcome. Before you open a PR:
 
 ## License and third-party notices
 
-This project does not have a license file yet, so all rights are reserved by the author until one is added.
+AlphaFocus is free software, licensed under the [GNU General Public License v3.0](LICENSE). You may redistribute and modify it under the terms of that license. It comes with no warranty.
 
 Bundled and downloaded components have their own terms:
 
